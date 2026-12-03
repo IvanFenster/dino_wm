@@ -185,16 +185,20 @@ def sample_leg(room, planner_cfg: PlannerConfig, cfg: EpisodeConfig, rng: np.ran
     return fallback
 
 
-SPLITS = {"train": 0, "test": 1, "eval": 2}
+# Split name -> RNG stream id (episode k of a split is reproducible on its own). Test sets, all room 0, planned only:
+#   test_visible  first goal visible at the start (drone facing its path)
+#   test_hidden   first goal hidden behind a pillar (drone facing its path)
+#   test_free     start, heading and goal drawn like in train (no visibility balancing, random heading)
+SPLITS = {"train": 0, "test_visible": 1, "eval": 2, "test_hidden": 3, "test_free": 4}
 
 
 def episode_plan(split: str, k: int):
     """(mode, want_visible) for episode k of a split, fixed by the index so every shard gets the same mix:
     train/eval: per block of 20 episodes 12 planned, 5 detour, 3 explore (60/25/15 %); start and first goal
     drawn freely (want_visible None, visibility only recorded), random start heading.
-    test: planned only, first goal visible at start for even k, hidden for odd k (planning tasks)."""
-    if split == "test":
-        return "planned", k % 2 == 0
+    test_visible / test_hidden / test_free: planned only, see SPLITS (planning tasks and held-out flights)."""
+    if split.startswith("test_"):
+        return "planned", {"test_visible": True, "test_hidden": False, "test_free": None}[split]
     slot = k % 20
     mode = "planned" if slot < 12 else "detour" if slot < 17 else "explore"
     return mode, None

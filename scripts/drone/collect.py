@@ -5,10 +5,12 @@ One process = one room and one range of episodes: building a Genesis scene is sl
 fixed at build time. Episode k of a split is fully determined by (room seed, split, k), so shards can
 run in parallel and a killed job can simply be resubmitted (existing episodes are skipped).
 
-Splits (dataset v1 plan, see slurm/drone_collect.sbatch):
+Splits (dataset v1 plan, see slurm/drone_collect_v1.sbatch):
   train   room 0, episodes 0-999: mode mix 60% planned / 25% detour / 15% explore, by episode index
-  test    room 0, episodes 0-99: planned only, goal visible at start for even k, hidden for odd k
-          (start/goal pairs for planning evaluation; never used for training)
+  test_visible  room 0, 100 planned episodes, first goal visible at the start (drone facing its path)
+  test_hidden   room 0, 100 planned episodes, first goal hidden behind a pillar
+  test_free     room 0, 100 planned episodes drawn like train (free start/goal, random heading)
+                (test sets: start/goal pairs for planning evaluation and held-out flights; never used for training)
   eval    rooms 1-10, 30 episodes each, same mix as train (new-room checks)
 
     python scripts/drone/collect.py --out $WM/data/drone_v1 --split train --room-seed 0 --first 0 --episodes 100
