@@ -103,9 +103,25 @@ def plan_path(room: Room, start, goal, cfg: PlannerConfig) -> Optional[np.ndarra
     """(N, 3) collision-free waypoints from start to goal, or None when no path exists."""
     start, goal = np.asarray(start, float), np.asarray(goal, float)
     grid = room.occupancy_grid(cfg.resolution, cfg.clearance, (min(start[2], goal[2]), max(start[2], goal[2])))
-    xy = astar(grid, start[:2], goal[:2])
+    s_xy = np.asarray(start[:2], float)
+    if not grid.free_xy(*s_xy):
+        # The drone can stop a little inside the clearance margin (e.g. right after reaching a goal near
+        # a pillar). Start the search from the nearest free cell within 0.6 m instead of giving up.
+        i, j = grid.to_cell(*s_xy)
+        r = int(math.ceil(0.6 / grid.res))
+        best = None
+        for a in range(i - r, i + r + 1):
+            for b in range(j - r, j + r + 1):
+                if grid.free(a, b) and (best is None or (a - i) ** 2 + (b - j) ** 2 < best[0]):
+                    best = ((a - i) ** 2 + (b - j) ** 2, a, b)
+        if best is None:
+            return None
+        s_xy = np.array(grid.to_world(best[1], best[2]))
+    xy = astar(grid, s_xy, goal[:2])
     if xy is None:
         return None
+    if not np.allclose(s_xy, start[:2]):
+        xy = np.vstack([start[:2], xy])
     if cfg.shortcut:
         xy = shortcut(grid, xy)
     xy = resample(xy, cfg.spacing)

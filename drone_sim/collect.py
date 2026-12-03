@@ -68,7 +68,7 @@ class EpisodeConfig:
     clearance: float = 0.55               # planner distance from obstacles, m (0.45 gave ~25% noise collisions)
     ou_theta: float = 0.15                # smooth random actions: Ornstein-Uhlenbeck pull to the mean
     ou_sigma: float = 0.15                # and step noise
-    ou_mean: tuple = (0.2, 0.0, 0.0)      # forward, left, yaw rate (a slight forward drift explores more)
+    ou_mean: tuple = (0.3, 0.0, 0.0)      # forward, left, yaw rate (a forward drift, ~0.9 m/s, explores more)
     ou_low: tuple = (-0.3, -0.4, -1.0)
     ou_high: tuple = (0.6, 0.4, 1.0)
     explore_start_clearance: float = 0.6  # random-start distance from obstacles, m
@@ -294,8 +294,7 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
             r = ou()
             a = np.array([r[0], r[1], altitude_hold(s, z), r[2]], np.float32)
             if safe:
-                a = avoid(room, s, a, cfg)
-                ou.x = np.array([a[0], a[1], a[3]])     # keep the random process continuous after a correction
+                a = avoid(room, s, a, cfg)              # changes only the executed action, not the random process
             expert, policy = np.full(4, np.nan, np.float32), 1
             n_random += 1
             if random_left > 0:
