@@ -83,26 +83,31 @@ Planned start-to-goal flights in the Genesis room from the Colab "Drone environm
 
 | Piece | File |
 |---|---|
-| Room layout (configurable size, pillars, extra boxes; seed 0 = the Colab arena) | `drone_sim/room.py` |
-| Start/goal sampling, A* on the floor plan, shortcutting | `drone_sim/planner.py` |
+| Room layout; `RoomConfig.dataset_v1(seed)`: 12 x 12 m, 30 pillars, a different relief pattern on each wall; seed 0 of the default config = the Colab arena | `drone_sim/room.py` |
+| Start/goal sampling, A* on the floor plan, shortcutting, path-distance field | `drone_sim/planner.py` |
 | Path follower that outputs `[forward, left, up, yaw_rate]` | `drone_sim/follower.py` |
-| Genesis env, ported from Colab with the same control loop, plus collision check | `drone_sim/env.py` |
+| Genesis env, ported from Colab with the same control loop, plus collision check; CPU or GPU physics | `drone_sim/env.py` |
 | GPU (EGL) rendering fix for headless nodes | `drone_sim/egl.py` |
-| Episode runner, raw `.npz` writer, packer into the DINO-WM layout | `drone_sim/collect.py` |
+| Episodes (planned / detour / explore), labels, raw `.npz` writer, packer into the DINO-WM layout | `drone_sim/collect.py` |
+| Episode plots and videos | `drone_sim/viz.py` |
 | Loader (optional depth, proprio subsets, held-out rooms) and config | `datasets/drone_dset.py`, `conf/env/drone_nav.yaml` |
-| Notebook for setup and the first trajectories | `notebooks/drone/drone_collect.ipynb` |
-| Batch collection, one Slurm array task per room | `scripts/drone/collect.py`, `slurm/drone_collect.sbatch` |
+| Notebook: check rooms, labels, speed, then a 20-episode block | `notebooks/drone/drone_dataset_v1.ipynb` |
+| Batch collection: 21-task array (train shards, room-0 test, 10 eval rooms), packing | `scripts/drone/collect.py`, `slurm/drone_collect_v1.sbatch`, `slurm/drone_pack_v1.sbatch` |
+| No-GPU checks: episode logic on a kinematic stand-in; CPU vs GPU physics timing | `scripts/drone/test_episode_logic.py`, `scripts/drone/bench_backend.py` |
+
+Dataset v1 (`$WM/data/drone_v1/`): train = room 0, 1000 episodes; test = room 0, 100 planned episodes (half the goals visible at the start, half hidden), for planning evaluation; eval = rooms 1 to 10, 30 episodes each. Every episode is up to 150 steps (15 s at 10 Hz) at a fixed 1.5 m altitude. Per block of 20 episodes: 12 planned (A* + follower + held noise, new goal whenever one is reached), 5 detour (planned with 0.8 to 2 s random segments, then re-planning), 3 explore (smooth random actions, 60% with obstacle avoidance). A collision ends the episode 0.5 s later. The docstring of `drone_sim/collect.py` lists every stored array and label.
 
 ```bash
 bash setup/drone_setup.sh                                  # once, inside a short GPU job (needs transport-world access)
-sbatch --array=0-0 slurm/drone_collect.sbatch               # 1 room x 10 episodes
-EPISODES=200 sbatch --array=0-9 slurm/drone_collect.sbatch  # 10 rooms x 200 episodes
-python scripts/drone/collect.py --pack --out $WM/data/drone_raw --dset $WM/data/drone_nav
+python scripts/drone/test_episode_logic.py                 # no GPU: episode logic, labels, packing
+sbatch --array=0 slurm/drone_collect_v1.sbatch              # one train shard, to check timing
+sbatch --array=1-20 slurm/drone_collect_v1.sbatch           # the rest
+sbatch --dependency=afterok:<job> slurm/drone_pack_v1.sbatch
 ```
 
-Each episode file holds `rgb (T+1,S,S,3) uint8`, `depth (T+1,S,S) float16 meters`, `state (T+1,13)` (position, quaternion wxyz, linear and angular velocity), `action (T,4)`, per-step collision flags and clearance, the planned path and a JSON `meta` (start, goal, room, all configs, outcome, timing). Every job also writes a `.jsonl` log per room plus the usual `run_*.txt`.
-
 Checked before the first Savio run (cloud CPU machine, no GPU): planner, follower and writer on a kinematic stand-in with the Colab-measured velocity gains (30 of 30 episodes in 3 rooms reached the goal, closest approach 0.44 m), the packer, and the loader (shapes, held-out rooms, partial-frame reads equal full reads). With Genesis at the pinned commit (1.2.1) on CPU, `drone_sim/env.py` built the room, rendered RGB and depth from the attached camera, ran a short episode and packed it, using a stand-in controller because transport-world is private; `get_contacts` exists in that version and reported contacts against a pillar. Not run yet: the real SE(3) controller, GPU rendering on Savio, the notebook and the sbatch file.
+
+Dataset v1 checks (cloud CPU, 2026-12-03): 160 episodes on the kinematic stand-in gave 66 / 24 / 10 % of frames from planned / detour / explore; collisions in 5 % of planned, 30 % of detour and all non-avoiding explore episodes; 45 of 45 visible and 40 of 40 hidden first goals matched the request. With Genesis 1.2.1 on CPU: the v1 room builds in about 10 s, the wall patterns render as intended, the notebook code ran end to end (stand-in controller) and the loader read the packed result. On Savio the GPU fix gave: build 222 s, render 3.7 ms/frame, step 280 ms with GPU physics.
 
 ## Not verified yet on Savio
 

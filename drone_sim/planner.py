@@ -128,3 +128,60 @@ def sample_start_goal(room: Room, cfg: PlannerConfig, rng: np.random.Generator, 
         if path is not None:
             return a, b, path
     raise RuntimeError("no valid start/goal pair found; loosen min_distance or clearance")
+
+
+class GeodesicField:
+    """Shortest collision-free (grid) path length from every free cell to one goal, by Dijkstra.
+
+    Used as a per-step label ("how far is the goal along a flyable path"), which a goal cost or a
+    distance head can be trained or checked against. Cells inside the clearance margin take the
+    value of the nearest free cell within 0.5 m plus the straight distance to it; NaN farther in.
+    """
+
+    def __init__(self, room: Room, goal, cfg: PlannerConfig, z: Optional[float] = None):
+        self.goal = np.asarray(goal, float)
+        z = float(self.goal[2] if z is None else z)
+        self.grid = room.occupancy_grid(cfg.resolution, cfg.clearance, (z, z))
+        g = self.grid
+        nx, ny = g.blocked.shape
+        dist = np.full((nx, ny), np.inf)
+        gi, gj = g.to_cell(*self.goal[:2])
+        if not g.free(gi, gj):            # goal inside the margin: start from the nearest free cell
+            free = np.argwhere(~g.blocked)
+            k = int(np.argmin(np.hypot(free[:, 0] - gi, free[:, 1] - gj)))
+            gi, gj = int(free[k, 0]), int(free[k, 1])
+        dist[gi, gj] = 0.0
+        heap = [(0.0, gi, gj)]
+        r2 = math.sqrt(2)
+        moves = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, r2), (1, -1, r2), (-1, 1, r2), (-1, -1, r2)]
+        blocked = g.blocked
+        while heap:
+            d, i, j = heapq.heappop(heap)
+            if d > dist[i, j]:
+                continue
+            for di, dj, w in moves:
+                a, b = i + di, j + dj
+                if a < 0 or b < 0 or a >= nx or b >= ny or blocked[a, b]:
+                    continue
+                if di and dj and (blocked[i + di, j] or blocked[i, j + dj]):
+                    continue
+                nd = d + w
+                if nd < dist[a, b]:
+                    dist[a, b] = nd
+                    heapq.heappush(heap, (nd, a, b))
+        self.dist = dist * g.res
+
+    def __call__(self, pos) -> float:
+        g = self.grid
+        i, j = g.to_cell(pos[0], pos[1])
+        nx, ny = self.dist.shape
+        if 0 <= i < nx and 0 <= j < ny and np.isfinite(self.dist[i, j]):
+            return float(self.dist[i, j])
+        r = int(round(0.5 / g.res))
+        best = math.inf
+        for a in range(max(0, i - r), min(nx, i + r + 1)):
+            for b in range(max(0, j - r), min(ny, j + r + 1)):
+                if np.isfinite(self.dist[a, b]):
+                    cx, cy = g.to_world(a, b)
+                    best = min(best, self.dist[a, b] + math.hypot(cx - pos[0], cy - pos[1]))
+        return float(best) if np.isfinite(best) else float("nan")

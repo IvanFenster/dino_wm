@@ -126,7 +126,7 @@ def load_drone_slice_train_val(
                         normalize_action=normalize_action, return_depth=return_depth,
                         depth_size=depth_size, proprio_mode=proprio_mode)
     if val_rooms:
-        rooms = [ep["room"]["seed"] for ep in dset.episodes[: len(dset)]]
+        rooms = [ep["room_seed"] if "room_seed" in ep else ep["room"]["seed"] for ep in dset.episodes[: len(dset)]]
         val_idx = [i for i, r in enumerate(rooms) if r in set(val_rooms)]
         train_idx = [i for i, r in enumerate(rooms) if r not in set(val_rooms)]
         dset_train, dset_val = TrajSubset(dset, train_idx), TrajSubset(dset, val_idx)

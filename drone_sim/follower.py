@@ -45,6 +45,8 @@ class FollowerConfig:
     turn_slowdown: bool = True       # scale speed by cos(heading error), floor 0.15
     action_noise_std: float = 0.0    # Gaussian noise added to each action dimension
     noise_hold: int = 5              # hold each noise sample this many steps
+    noise_dims: tuple = (1.0, 1.0, 1.0, 1.0)   # per-dimension noise scale; dataset v1 uses (1, 1, 0, 1): no altitude noise
+    altitude_gain: float = 0.0       # m/s of climb per m of height error (holds the path height; v1 uses 1.5)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -89,13 +91,15 @@ class PathFollower:
         c, s_ = math.cos(yaw), math.sin(yaw)
         forward = (c * v[0] + s_ * v[1]) / cfg.speed_per_action_xy
         left = (-s_ * v[0] + c * v[1]) / cfg.speed_per_action_xy
-        up = v[2] / cfg.speed_per_action_z
+        vz = v[2] + cfg.altitude_gain * (self.path[self.idx, 2] - pos[2])
+        up = vz / cfg.speed_per_action_z
         yaw_rate = cfg.yaw_gain * heading_err / cfg.yaw_rate_scale
         action = np.array([forward, left, up, yaw_rate])
+        self.last_clean = np.clip(action, -1.0, 1.0).astype(np.float32)   # the action without noise
 
         if cfg.action_noise_std > 0:
             if self.t % cfg.noise_hold == 0:
-                self.noise = self.rng.normal(0.0, cfg.action_noise_std, size=4)
+                self.noise = self.rng.normal(0.0, cfg.action_noise_std, size=4) * np.asarray(cfg.noise_dims)
             action = action + self.noise
         self.t += 1
         return np.clip(action, -1.0, 1.0).astype(np.float32)

@@ -41,10 +41,14 @@ from .room import Room, RoomConfig  # noqa: E402
 _CAM_ROTATION = np.array([[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
 
 
-def init_genesis(logging_level: str = "warning") -> None:
+def init_genesis(logging_level: str = "warning", backend: str = "auto") -> None:
+    """backend: "auto" (GPU when available), "gpu" or "cpu". Physics only: the camera renders with
+    OpenGL (EGL) on the GPU either way. With one drone, CPU physics can be faster than GPU physics
+    (GPU kernel launches dominate tiny scenes); scripts/drone/bench_backend.py measures it.
+    Genesis can be initialized once per process, so changing the backend needs a kernel restart."""
     if not getattr(gs, "_initialized", False):
-        gs.init(backend=gs.gpu if torch.cuda.is_available() else gs.cpu, precision="32",
-                logging_level=logging_level)
+        use_gpu = torch.cuda.is_available() if backend == "auto" else backend == "gpu"
+        gs.init(backend=gs.gpu if use_gpu else gs.cpu, precision="32", logging_level=logging_level)
 
 
 class DroneFPVEnv:
@@ -65,8 +69,11 @@ class DroneFPVEnv:
         max_depth: float = 100.0,     # DeFM C1 channel covers 0 to 100 m (log scale); clipping lower loses it
         collision_radius: float = 0.2,   # drone counted as touching a box closer than this, m
         keep_frames: bool = False,
+        backend: str = "auto",
+        cache_dir: Optional[str] = None,     # where the wall-pattern mesh is written
     ):
-        init_genesis()
+        init_genesis(backend=backend)
+        self.fov = fov
         self.room = room if isinstance(room, Room) else Room(room or RoomConfig())
         self.image_size, self.dt, self.substeps = image_size, dt, substeps
         self.action_scale, self.yaw_rate_scale, self.rpm_tau = action_scale, yaw_rate_scale, rpm_tau
@@ -86,6 +93,14 @@ class DroneFPVEnv:
                                   surface=gs.surfaces.Default(color=b.color))
             for b in self.room.boxes
         ]
+        # Wall patterns: one vertex-colored mesh, visual only (no physics cost, one entity).
+        self.decor_file = None
+        if self.room.decor:
+            cache_dir = cache_dir or os.path.expandvars(os.environ.get("ARPL_EGL_DIR", "$HOME/.cache/arpl_egl"))
+            os.makedirs(cache_dir, exist_ok=True)
+            self.decor_file = self.room.decor_mesh(os.path.join(cache_dir, f"decor_room{self.room.cfg.seed}_{os.getpid()}.glb"))
+            self.scene.add_entity(gs.morphs.Mesh(file=self.decor_file, fixed=True, collision=False, convexify=False,
+                                                 file_meshes_are_zup=True))
         z0 = 1.5
         self.drone = self.scene.add_entity(gs.morphs.Drone(
             file=self.race2.urdf, model=self.race2.model, propellers_spin=self.race2.propellers_spin,
@@ -98,6 +113,7 @@ class DroneFPVEnv:
         offset = np.eye(4)
         offset[:3, :3] = _CAM_ROTATION
         offset[:3, 3] = (0.12, 0.0, 0.03)   # just ahead of the body so it is not in view
+        self.camera_offset = offset
         self.camera.attach(self.drone.base_link, offset)
 
         self.controller = SE3Controller(SE3Config(dt=dt), self.race2, device=self.device)
@@ -106,6 +122,17 @@ class DroneFPVEnv:
         self.yaw_target = torch.zeros(1, device=self.device)
         self.frames: list = []
         self._contacts_ok = hasattr(self.drone, "get_contacts")
+
+    def describe(self) -> dict:
+        """Settings saved with every episode."""
+        return {"image_size": self.image_size, "fov_deg": self.fov, "dt": self.dt, "substeps": self.substeps,
+                "action_hz": 1.0 / (self.dt * self.substeps), "action_scale": self.action_scale,
+                "yaw_rate_scale": self.yaw_rate_scale, "rpm_tau": self.rpm_tau, "max_depth": self.max_depth,
+                "near": 0.05, "collision_radius": self.collision_radius,
+                "camera_offset_in_body": self.camera_offset.tolist(),
+                "camera_convention": "looks along body +x, image up = body +z; depth as returned by Genesis camera.render(depth=True), meters",
+                "backend": "gpu" if str(gs.device).startswith("cuda") else "cpu",
+                "genesis_version": getattr(gs, "__version__", None)}
 
     # ------------------------------------------------------------------ state
     def _root_state(self) -> torch.Tensor:
