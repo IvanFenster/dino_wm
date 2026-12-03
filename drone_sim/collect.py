@@ -53,7 +53,10 @@ class EpisodeConfig:
     max_steps: int = 150                  # actions per episode (15 s at 10 Hz)
     altitude: float = 1.5                 # fixed flight height, m
     mode_mix: dict = field(default_factory=lambda: {"planned": 0.60, "detour": 0.25, "explore": 0.15})
-    visible_fraction: float = 0.5         # share of planned/detour episodes whose first goal is visible at start
+    visible_fraction: Optional[float] = None  # None: first goal drawn freely (visibility only recorded);
+                                              # a number forces that share of first goals to be visible (biases
+                                              # starts/goals: only ~3% of free pairs in room 0 are visible)
+    random_start_yaw: bool = True         # free (unbalanced) first legs start at a random heading, not facing the path
     speed_range: tuple = (0.6, 1.5)       # cruise speed per episode, m/s
     noise_std: float = 0.1                # follower action noise (forward, left, yaw rate; none on altitude)
     noise_hold: int = 5                   # steps each noise sample is held
@@ -187,13 +190,14 @@ SPLITS = {"train": 0, "test": 1, "eval": 2}
 
 def episode_plan(split: str, k: int):
     """(mode, want_visible) for episode k of a split, fixed by the index so every shard gets the same mix:
-    train/eval: per block of 20 episodes 12 planned, 5 detour, 3 explore (60/25/15 %); the goal of leg 0
-    is visible at start for even k. test: planned only, visible for even k."""
+    train/eval: per block of 20 episodes 12 planned, 5 detour, 3 explore (60/25/15 %); start and first goal
+    drawn freely (want_visible None, visibility only recorded), random start heading.
+    test: planned only, first goal visible at start for even k, hidden for odd k (planning tasks)."""
     if split == "test":
         return "planned", k % 2 == 0
     slot = k % 20
     mode = "planned" if slot < 12 else "detour" if slot < 17 else "explore"
-    return mode, (None if mode == "explore" else k % 2 == 0)
+    return mode, None
 
 
 def episode_rng(room_seed: int, split: str, k: int) -> np.random.Generator:
@@ -209,7 +213,7 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
     planner_cfg = planner_cfg or PlannerConfig(z_range=(z, z), min_distance=cfg.min_leg_distance, clearance=cfg.clearance)
     mode = mode or str(rng.choice(list(cfg.mode_mix), p=np.array(list(cfg.mode_mix.values())) / sum(cfg.mode_mix.values())))
     assert mode in MODES, mode
-    if mode != "explore" and want_visible is None and start is None:
+    if mode != "explore" and want_visible is None and start is None and cfg.visible_fraction is not None:
         want_visible = bool(rng.random() < cfg.visible_fraction)
     speed = float(rng.uniform(*cfg.speed_range))
     dt_action = env.dt * env.substeps
@@ -237,7 +241,10 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
                        length=float(np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1))),
                        **leg_view(room, planner_cfg, a, b, yaw, cfg.fov_deg, z))
         else:
-            leg = sample_leg(room, planner_cfg, cfg, rng, want_visible=want_visible,
+            # Balanced (test) legs start facing the path, so "visible" means "in view at the start".
+            # Free (train) legs start at a random heading when cfg.random_start_yaw.
+            yaw_free = float(rng.uniform(-math.pi, math.pi)) if (want_visible is None and cfg.random_start_yaw) else None
+            leg = sample_leg(room, planner_cfg, cfg, rng, start_yaw=yaw_free, want_visible=want_visible,
                              max_length=speed * dt_action * cfg.first_leg_max_steps)
         p0, yaw0 = leg["start"], leg["yaw"]
 
