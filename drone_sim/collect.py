@@ -11,8 +11,9 @@ A collision does not end the episode at once: `post_collision_steps` more steps 
 (0.5 s by default), then it stops, before the drone tumbles.
 
 Leg 0 of planned and detour episodes is drawn so that about half the episodes start with the goal
-visible (straight line of sight from the start, inside the camera's field of view) and half with
-it hidden behind pillars. That label is `goal_visible_start`.
+visible and half with it hidden (labels `goal_visible_start`, `goal_hidden_start`). Visible: clear line
+of sight, inside the camera's field of view, and the straight line is wide enough to fly, so the drone
+flies straight at the goal. Hidden: a pillar blocks the line of sight, so the path goes around.
 
 Raw format, one file per episode (safe for many parallel jobs): <out>/raw/room<R>_ep<E>.npz
   per frame (T+1):  rgb uint8 (S,S,3) | depth float16 (S,S) meters | state float32 (13)
@@ -42,7 +43,7 @@ from typing import Optional
 import numpy as np
 
 from .follower import FollowerConfig, PathFollower, wrap, yaw_from_quat_wxyz
-from .planner import GeodesicField, PlannerConfig, plan_path
+from .planner import GeodesicField, PlannerConfig, _line_free, plan_path
 
 MODES = ("planned", "detour", "explore")
 
@@ -131,6 +132,20 @@ def goal_view(room, pos, yaw: float, goal, fov_deg: float):
     return bool(los), bool(abs(bearing) < math.radians(fov_deg) / 2), float(bearing)
 
 
+def leg_view(room, planner_cfg: PlannerConfig, a, b, yaw: float, fov_deg: float, z: float) -> dict:
+    """Start-of-leg visibility labels. visible: clear line of sight, inside the field of view, and the
+    straight line is wide enough to fly (planner clearance), so the planned path is that straight line.
+    hidden: a pillar blocks the line of sight. Anything else (seen through a gap too narrow to fly, or
+    outside the field of view) is neither and is not used when a visible or hidden goal is requested."""
+    los, in_fov, _ = goal_view(room, a, yaw, b, fov_deg)
+    grid = room.__dict__.setdefault("_cache", {}).get(("_grid", z, planner_cfg.clearance))
+    if grid is None:
+        grid = room.occupancy_grid(planner_cfg.resolution, planner_cfg.clearance, (z, z))
+        room._cache[("_grid", z, planner_cfg.clearance)] = grid
+    straight = bool(_line_free(grid, a[:2], b[:2]))
+    return dict(los=los, in_fov=in_fov, straight=straight, visible=bool(los and in_fov and straight), hidden=not los)
+
+
 def sample_leg(room, planner_cfg: PlannerConfig, cfg: EpisodeConfig, rng: np.random.Generator, start=None,
                start_yaw: Optional[float] = None, want_visible: Optional[bool] = None,
                max_length: Optional[float] = None, tries: int = 3000):
@@ -156,10 +171,9 @@ def sample_leg(room, planner_cfg: PlannerConfig, cfg: EpisodeConfig, rng: np.ran
             yaw = math.atan2(path[k, 1] - path[0, 1], path[k, 0] - path[0, 0])
         else:
             yaw = start_yaw
-        los, in_fov, _ = goal_view(room, a, yaw, b, cfg.fov_deg)
-        leg = dict(start=a, goal=b, path=path, yaw=yaw, los=los, in_fov=in_fov, visible=los and in_fov,
-                   length=length, matched=True)
-        if want_visible is None or leg["visible"] == want_visible:
+        leg = dict(start=a, goal=b, path=path, yaw=yaw, length=length, matched=True,
+                   **leg_view(room, planner_cfg, a, b, yaw, cfg.fov_deg, z))
+        if want_visible is None or (leg["visible"] if want_visible else leg["hidden"]):
             return leg
         fallback = fallback or leg
     if fallback is None:
@@ -219,9 +233,9 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
                 raise ValueError(f"no collision-free path from {a} to {b}")
             k = min(5, len(path) - 1)
             yaw = math.atan2(path[k, 1] - path[0, 1], path[k, 0] - path[0, 0])
-            los, in_fov, _ = goal_view(room, a, yaw, b, cfg.fov_deg)
-            leg = dict(start=a, goal=b, path=path, yaw=yaw, los=los, in_fov=in_fov, visible=los and in_fov,
-                       length=float(np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1))), matched=True)
+            leg = dict(start=a, goal=b, path=path, yaw=yaw, matched=True,
+                       length=float(np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1))),
+                       **leg_view(room, planner_cfg, a, b, yaw, cfg.fov_deg, z))
         else:
             leg = sample_leg(room, planner_cfg, cfg, rng, want_visible=want_visible,
                              max_length=speed * dt_action * cfg.first_leg_max_steps)
@@ -237,7 +251,8 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
         legs.append({"leg": len(legs), "start_step": step, "start": leg["start"].tolist(), "goal": leg["goal"].tolist(),
                      "path_length_m": leg["length"], "straight_m": float(np.linalg.norm(leg["goal"] - leg["start"])),
                      "goal_los_start": leg["los"], "goal_in_fov_start": leg["in_fov"],
-                     "goal_visible_start": leg["visible"], "visibility_matched": leg["matched"],
+                     "goal_straight_start": leg["straight"], "goal_visible_start": leg["visible"],
+                     "goal_hidden_start": leg["hidden"], "visibility_matched": leg["matched"],
                      "reached_step": None, "replans": 0})
 
     if leg is not None:
@@ -350,7 +365,8 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
         "mode": mode, "outcome": outcome, "steps": T,
         "any_collision": bool(acts["collision"].any()), "first_collision_step": first_collision,
         "goal_visible_start": leg0.get("goal_visible_start"), "goal_los_start": leg0.get("goal_los_start"),
-        "goal_in_fov_start": leg0.get("goal_in_fov_start"), "visibility_requested": want_visible,
+        "goal_in_fov_start": leg0.get("goal_in_fov_start"), "goal_straight_start": leg0.get("goal_straight_start"),
+        "goal_hidden_start": leg0.get("goal_hidden_start"), "visibility_requested": want_visible,
         "visibility_matched": leg0.get("visibility_matched"),
         "leg0_reached": leg0.get("reached_step") is not None, "leg0_reached_step": leg0.get("reached_step"),
         "legs_reached": sum(l["reached_step"] is not None for l in legs), "n_legs": len(legs), "legs": legs,
@@ -401,7 +417,7 @@ def load_episode(path: str, frames: bool = True) -> dict:
 
 
 EPISODE_LABELS = ("mode", "outcome", "steps", "any_collision", "first_collision_step", "goal_visible_start",
-                  "goal_los_start", "goal_in_fov_start", "leg0_reached", "leg0_reached_step", "legs_reached",
+                  "goal_hidden_start", "goal_straight_start", "goal_los_start", "goal_in_fov_start", "leg0_reached", "leg0_reached_step", "legs_reached",
                   "n_legs", "start", "start_yaw", "final_position", "cruise_speed", "noise_std",
                   "random_fraction", "random_segments", "explore_avoidance", "min_clearance_m", "legs", "wall_patterns")
 STEP_LABELS = ("goal", "leg", "goal_dist", "goal_geodesic", "goal_los", "goal_in_fov", "goal_visible",
