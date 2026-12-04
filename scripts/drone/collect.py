@@ -5,16 +5,17 @@ One process = one room and one range of episodes: building a Genesis scene is sl
 fixed at build time. Episode k of a split is fully determined by (room seed, split, k), so shards can
 run in parallel and a killed job can simply be resubmitted (existing episodes are skipped).
 
-Splits (dataset v1 plan, see slurm/drone_collect_v1.sbatch):
-  train   room 0, episodes 0-999: mode mix 60% planned / 25% detour / 15% explore, by episode index
-  test_visible  room 0, 100 planned episodes, first goal visible at the start (drone facing its path)
-  test_hidden   room 0, 100 planned episodes, first goal hidden behind a pillar
-  test_free     room 0, 100 planned episodes drawn like train (free start/goal, random heading)
-                (test sets: start/goal pairs for planning evaluation and held-out flights; never used for training)
-  eval    rooms 1-10, 30 episodes each, same mix as train (new-room checks)
+Splits (dataset v1 plan, see drone_sim.collect.SPLITS and slurm/drone_collect_v1.sbatch):
+  train         room 0, 3000 episodes: 0-999 planned, 1000-1999 detour, 2000-2999 explore (mix chosen when packing)
+  heldout       room 0, 300 episodes (100 per mode), never trained on: open-loop evaluation
+  plan_visible  room 0, 100 planned, first goal visible at the start   } planning tasks; each also stores the
+  plan_hidden   room 0, 100 planned, first goal hidden                 } first goal seen from 8 headings
+  plan_free     room 0, 100 planned, drawn like train                  } (goal_views_*)
+  newrooms      rooms 1-10, 30 each (4 planned, 4 detour, 2 explore per 10): new-room checks
 
     python scripts/drone/collect.py --out $WM/data/drone_v1 --split train --room-seed 0 --first 0 --episodes 100
-    python scripts/drone/collect.py --pack --out $WM/data/drone_v1      # packs every split it finds
+    python scripts/drone/collect.py --pack --out $WM/data/drone_v1      # packs every split it finds;
+        # train is packed with --mix (default planned=400,detour=400,explore=200) into packed/<--pack-name>
 New for this fork.
 """
 import argparse
@@ -42,15 +43,24 @@ p.add_argument("--backend", choices=["auto", "cpu", "gpu"], default="auto",
 p.add_argument("--max-steps", type=int, default=150)
 p.add_argument("--noise", type=float, default=0.1)
 p.add_argument("--pack", action="store_true", help="only pack raw/<split>/*.npz into packed/<split>/ and exit")
+p.add_argument("--mix", default="planned=400,detour=400,explore=200",
+               help="--pack: episodes per mode for the train pack (the rest of raw/train stays unused)")
+p.add_argument("--pack-name", default="train", help="--pack: folder name for the train pack, e.g. train_442")
+p.add_argument("--pack-splits", default=None, help="--pack: comma list of splits to pack (default: all found)")
+p.add_argument("--goal-views", type=int, default=None, help="headings per goal view (default 8 for plan_* splits)")
 args = p.parse_args()
 
 if args.pack:
-    for split in SPLITS:
+    mix = {k: int(v) for k, v in (x.split("=") for x in args.mix.split(","))}
+    wanted = args.pack_splits.split(",") if args.pack_splits else list(SPLITS)
+    for split in wanted:
         raw = os.path.join(args.out, "raw", split)
         if os.path.isdir(raw) and os.listdir(raw):
-            info = pack_dataset(os.path.join(raw, "*.npz"), os.path.join(args.out, "packed", split))
-            print(split, json.dumps({k: info[k] for k in ("n_episodes", "total_frames", "modes", "outcomes",
-                                                          "goal_visible_start", "rooms")}))
+            name = args.pack_name if split == "train" else split
+            info = pack_dataset(os.path.join(raw, "*.npz"), os.path.join(args.out, "packed", name),
+                                mix=mix if split == "train" else None)
+            print(name, json.dumps({k: info[k] for k in ("n_episodes", "total_frames", "modes", "outcomes",
+                                                         "goal_visible_start", "rooms")}))
     sys.exit(0)
 
 from drone_sim.egl import setup_gpu_rendering  # noqa: E402
@@ -101,7 +111,9 @@ with open(log_path, "a") as f:
 if run_info["render_seconds_per_frame"] > 0.3:
     print("WARNING: rendering looks CPU-bound (>0.3 s/frame). Check the [egl] line above.")
 
-cfg = EpisodeConfig(max_steps=args.max_steps, noise_std=args.noise)
+from drone_sim.collect import PLAN_SPLITS  # noqa: E402
+goal_views = args.goal_views if args.goal_views is not None else (8 if args.split in PLAN_SPLITS else 0)
+cfg = EpisodeConfig(max_steps=args.max_steps, noise_std=args.noise, goal_views=goal_views)
 done = 0
 for k in range(args.first, args.first + args.episodes):
     path = os.path.join(raw_dir, f"room{args.room_seed:03d}_ep{k:05d}.npz")

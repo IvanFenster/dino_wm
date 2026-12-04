@@ -72,8 +72,10 @@ class RoomConfig:
 
     @classmethod
     def dataset_v1(cls, seed: int = 0, **overrides) -> "RoomConfig":
-        """The room used for drone dataset v1: 12 x 12 m, 30 pillars, patterned walls, flight at 1.5 m."""
-        cfg = dict(size_x=12.0, size_y=12.0, wall_height=3.0, num_pillars=30, pillar_width=(0.3, 0.9),
+        """The room used for drone dataset v1: 12 x 12 m, 24 pillars, patterned walls, flight at 1.5 m.
+        (30 pillars left only about a third of the room flyable at the planner margin; 24 keeps enough
+        landmarks and occluders.)"""
+        cfg = dict(size_x=12.0, size_y=12.0, wall_height=3.0, num_pillars=24, pillar_width=(0.3, 0.9),
                    pillar_height=(2.0, 3.0), pillar_margin=0.6, spawn_clear_radius=0.0, pillar_shape="rect",
                    pillar_min_gap=0.3, wall_patterns=True, flight_z=1.5, seed=seed)
         cfg.update(overrides)

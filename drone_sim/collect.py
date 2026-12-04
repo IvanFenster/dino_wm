@@ -6,14 +6,20 @@ fixed altitude, and is one of three kinds (`mode`):
            is reached a new goal is drawn and the flight continues (a new "leg").
   detour   Same, but now and then the follower is replaced for 1 to 3 s by smooth random actions;
            afterwards the path is re-planned from wherever the drone ended up (recovery data).
-  explore  Smooth random actions only (no goal), allowed to touch obstacles.
+  explore  Smooth random actions only (no goal). Random actions always steer away from obstacles
+           closer than `avoid_lookahead`, and change by at most `random_max_delta` per step.
 A collision does not end the episode at once: `post_collision_steps` more steps are recorded
 (0.5 s by default), then it stops, before the drone tumbles.
 
-Leg 0 of planned and detour episodes is drawn so that about half the episodes start with the goal
-visible and half with it hidden (labels `goal_visible_start`, `goal_hidden_start`). Visible: clear line
-of sight, inside the camera's field of view, and the straight line is wide enough to fly, so the drone
-flies straight at the goal. Hidden: a pillar blocks the line of sight, so the path goes around.
+Training episodes are collected per mode (see SPLITS: train k 0-999 planned, 1000-1999 detour,
+2000-2999 explore) and the mix is chosen when packing (`pack_dataset(mix=...)`). In training and
+held-out episodes the first goal is drawn freely (no visible/hidden balancing; visibility is only
+recorded), the start heading is random and the planner margin is drawn per flight in
+`clearance_range`. Only the plan_* evaluation tasks pin visibility: plan_visible (clear line of sight,
+in the field of view, straight line wide enough to fly), plan_hidden (a pillar blocks the line of sight)
+and plan_free (drawn like training). Those also store the goal rendered from `goal_views` headings.
+
+The camera is level (gimbal-like: follows the drone's yaw only), see DroneFPVEnv(camera_mode).
 
 Raw format, one file per episode (safe for many parallel jobs): <out>/raw/room<R>_ep<E>.npz
   per frame (T+1):  rgb uint8 (S,S,3) | depth float16 (S,S) meters | state float32 (13)
@@ -25,6 +31,7 @@ Raw format, one file per episode (safe for many parallel jobs): <out>/raw/room<R
                     noise, NaN on random steps | policy uint8 (0 follower, 1 random) | collision bool
                     (geometric or Genesis contact) | genesis_contact bool | rpm float32 (4)
   path_xyz float32 (N,3), path_leg int16 (N): every planned path, including re-plans
+  goal_views_rgb/depth/yaw (V,...): the first goal seen from V headings (plan_* splits only)
   meta json: episode labels (mode, outcome, goal_visible_start, legs, ...), all configs, room boxes,
              camera, timing.
 Packed DINO-WM format (`pack_dataset`): same layout as PointMaze plus depths/ and labels/, see there.
@@ -52,23 +59,31 @@ MODES = ("planned", "detour", "explore")
 class EpisodeConfig:
     max_steps: int = 150                  # actions per episode (15 s at 10 Hz)
     altitude: float = 1.5                 # fixed flight height, m
-    mode_mix: dict = field(default_factory=lambda: {"planned": 0.60, "detour": 0.25, "explore": 0.15})
+    mode_mix: dict = field(default_factory=lambda: {"planned": 0.40, "detour": 0.40, "explore": 0.20})  # only when mode=None
     visible_fraction: Optional[float] = None  # None: first goal drawn freely (visibility only recorded);
                                               # a number forces that share of first goals to be visible (biases
                                               # starts/goals: only ~3% of free pairs in room 0 are visible)
     random_start_yaw: bool = True         # free (unbalanced) first legs start at a random heading, not facing the path
     speed_range: tuple = (0.6, 1.5)       # cruise speed per episode, m/s
     noise_std: float = 0.1                # follower action noise (forward, left, yaw rate; none on altitude)
-    noise_hold: int = 5                   # steps each noise sample is held
+    noise_hold: int = 3                   # steps each noise sample is held (5 drifted into pillars more often)
     min_leg_distance: float = 3.0         # straight start-goal distance, m
     first_leg_max_steps: int = 120        # leg 0 must be flyable within this many steps at the cruise speed
     post_collision_steps: int = 5         # steps recorded after the first collision
     detour_rate: float = 1 / 50           # chance per follower step to start a random segment (about every 5 s)
     detour_len: tuple = (8, 20)           # random segment length, steps
-    safe_random_prob: float = 0.6         # share of random segments / explore episodes with obstacle avoidance on
-    avoid_lookahead: float = 0.8          # s: avoidance looks this far ahead along the commanded velocity
+    safe_random_prob: float = 1.0         # share of random segments / explore episodes with obstacle avoidance on
+                                          # (1.0 in v1: no deliberate crashes)
+    random_max_delta: Optional[float] = 0.1  # random actions (forward, left, yaw rate) change at most this much per
+                                          # step, also after avoidance (smooth flight); None = no limit
+    avoid_lookahead: float = 1.0          # s: avoidance looks this far ahead along the commanded velocity
     avoid_clearance: float = 0.5          # m: steer away when the look-ahead point is closer than this
-    clearance: float = 0.55               # planner distance from obstacles, m (0.45 gave ~25% noise collisions)
+    clearance: float = 0.5                # planner distance from obstacles for balanced planning tasks
+                                          # (plan_visible / plan_hidden) and for the visibility labels, m
+    clearance_range: Optional[tuple] = (0.35, 0.7)  # free episodes draw their planner margin per episode from
+                                          # this range (some flights pass close to pillars, some stay central);
+                                          # None = always `clearance`
+    goal_views: int = 0                   # >0: render the first goal from this many headings (planning tasks)
     ou_theta: float = 0.15                # smooth random actions: Ornstein-Uhlenbeck pull to the mean
     ou_sigma: float = 0.15                # and step noise
     ou_mean: tuple = (0.3, 0.0, 0.0)      # forward, left, yaw rate (a forward drift, ~0.9 m/s, explores more)
@@ -157,6 +172,7 @@ def sample_leg(room, planner_cfg: PlannerConfig, cfg: EpisodeConfig, rng: np.ran
     Returns dict(start, goal, path, yaw, los, in_fov, visible, matched)."""
     z = cfg.altitude
     cells = _free_cells(room, planner_cfg, z)
+    label_cfg = PlannerConfig(**{**planner_cfg.to_dict(), "clearance": cfg.clearance})  # same labels for every margin
     fallback = None
     for _ in range(tries):
         a = np.array([*cells[rng.integers(len(cells))], z]) if start is None else np.asarray(start, float)
@@ -175,7 +191,7 @@ def sample_leg(room, planner_cfg: PlannerConfig, cfg: EpisodeConfig, rng: np.ran
         else:
             yaw = start_yaw
         leg = dict(start=a, goal=b, path=path, yaw=yaw, length=length, matched=True,
-                   **leg_view(room, planner_cfg, a, b, yaw, cfg.fov_deg, z))
+                   **leg_view(room, label_cfg, a, b, yaw, cfg.fov_deg, z))
         if want_visible is None or (leg["visible"] if want_visible else leg["hidden"]):
             return leg
         fallback = fallback or leg
@@ -185,27 +201,34 @@ def sample_leg(room, planner_cfg: PlannerConfig, cfg: EpisodeConfig, rng: np.ran
     return fallback
 
 
-# Split name -> RNG stream id (episode k of a split is reproducible on its own). Test sets, all room 0, planned only:
-#   test_visible  first goal visible at the start (drone facing its path)
-#   test_hidden   first goal hidden behind a pillar (drone facing its path)
-#   test_free     start, heading and goal drawn like in train (no visibility balancing, random heading)
-SPLITS = {"train": 0, "test_visible": 1, "eval": 2, "test_hidden": 3, "test_free": 4}
+# Dataset v1 splits. Episode k of a split is fully determined by (room seed, split, k), so shards can run in
+# parallel and be resubmitted. name: (RNG stream id, number of episodes, what it is for)
+SPLITS = {
+    "train":        (0, 3000, "room 0; k 0-999 planned, 1000-1999 detour, 2000-2999 explore; mix chosen at packing"),
+    "heldout":      (5, 300,  "room 0, never trained on; 100 per mode (same blocks as train): open-loop evaluation"),
+    "plan_visible": (1, 100,  "room 0, planned; first goal visible at the start, drone facing its path"),
+    "plan_hidden":  (3, 100,  "room 0, planned; first goal hidden behind a pillar, drone facing its path"),
+    "plan_free":    (4, 100,  "room 0, planned; start, heading, goal and margin drawn like train"),
+    "newrooms":     (2, 30,   "rooms 1-10, 30 each, 40/40/20 mix: new-room checks"),
+}
+PLAN_SPLITS = ("plan_visible", "plan_hidden", "plan_free")
 
 
 def episode_plan(split: str, k: int):
-    """(mode, want_visible) for episode k of a split, fixed by the index so every shard gets the same mix:
-    train/eval: per block of 20 episodes 12 planned, 5 detour, 3 explore (60/25/15 %); start and first goal
-    drawn freely (want_visible None, visibility only recorded), random start heading.
-    test_visible / test_hidden / test_free: planned only, see SPLITS (planning tasks and held-out flights)."""
-    if split.startswith("test_"):
-        return "planned", {"test_visible": True, "test_hidden": False, "test_free": None}[split]
-    slot = k % 20
-    mode = "planned" if slot < 12 else "detour" if slot < 17 else "explore"
-    return mode, None
+    """(mode, want_visible) for episode k of a split (see SPLITS). want_visible None = drawn freely
+    (visibility only recorded, random start heading, margin drawn per episode)."""
+    if split in PLAN_SPLITS:
+        return "planned", {"plan_visible": True, "plan_hidden": False, "plan_free": None}[split]
+    if split == "train":
+        return MODES[min(k // 1000, 2)], None
+    if split == "heldout":
+        return MODES[min(k // 100, 2)], None
+    slot = k % 10                                   # newrooms: 4 planned, 4 detour, 2 explore per 10
+    return ("planned" if slot < 4 else "detour" if slot < 8 else "explore"), None
 
 
 def episode_rng(room_seed: int, split: str, k: int) -> np.random.Generator:
-    return np.random.default_rng([room_seed, SPLITS[split], k])
+    return np.random.default_rng([room_seed, SPLITS[split][0], k])
 
 
 def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optional[str] = None,
@@ -220,6 +243,9 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
     if mode != "explore" and want_visible is None and start is None and cfg.visible_fraction is not None:
         want_visible = bool(rng.random() < cfg.visible_fraction)
     speed = float(rng.uniform(*cfg.speed_range))
+    if want_visible is None and start is None and cfg.clearance_range is not None:
+        # free episodes: planner margin drawn per episode, so flights pass pillars at all distances
+        planner_cfg = PlannerConfig(**{**planner_cfg.to_dict(), "clearance": float(rng.uniform(*cfg.clearance_range))})
     dt_action = env.dt * env.substeps
     fcfg = follower_cfg or FollowerConfig()
     fcfg = FollowerConfig(**{**fcfg.to_dict(), "cruise_speed": speed, "action_noise_std": cfg.noise_std,
@@ -251,6 +277,15 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
             leg = sample_leg(room, planner_cfg, cfg, rng, start_yaw=yaw_free, want_visible=want_visible,
                              max_length=speed * dt_action * cfg.first_leg_max_steps)
         p0, yaw0 = leg["start"], leg["yaw"]
+
+    # Planning tasks: the first goal seen from several headings (image goals that face another way).
+    goal_views = None
+    if leg is not None and cfg.goal_views > 0:
+        yaws = np.linspace(-math.pi, math.pi, cfg.goal_views, endpoint=False).astype(np.float32)
+        views = [env.reset(position=leg["goal"], yaw=float(h)) for h in yaws]
+        goal_views = {"goal_views_rgb": np.stack([v["rgb"] for v in views]).astype(np.uint8),
+                      "goal_views_depth": np.stack([v["depth"] for v in views]).astype(np.float16),
+                      "goal_views_yaw": yaws}
 
     follower = field_ = None
 
@@ -288,6 +323,7 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
         F["goal_bearing"].append(bearing); F["clearance"].append(room.point_clearance(pos))
 
     log_frame(obs)
+    prev_a = None                       # last executed action (for the random-action rate limit)
     random_left, ou, hover = 0, None, False
     safe = False
     explore_safe = None
@@ -306,6 +342,10 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
             a = np.array([r[0], r[1], altitude_hold(s, z), r[2]], np.float32)
             if safe:
                 a = avoid(room, s, a, cfg)              # changes only the executed action, not the random process
+            if cfg.random_max_delta is not None and prev_a is not None:
+                d = cfg.random_max_delta                # smooth: bounded change per step (forward, left, yaw rate)
+                for i in (0, 1, 3):
+                    a[i] = np.clip(a[i], prev_a[i] - d, prev_a[i] + d)
             expert, policy = np.full(4, np.nan, np.float32), 1
             n_random += 1
             if random_left > 0:
@@ -330,6 +370,7 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
                 safe = bool(rng.random() < cfg.safe_random_prob)
                 n_segments += 1
 
+        prev_a = np.asarray(a, np.float32).copy()
         obs, info = env.step(a)
         A["action"].append(np.asarray(a, np.float32)); A["expert_action"].append(expert); A["policy"].append(policy)
         A["collision"].append(info["collision"]); A["genesis_contact"].append(info["genesis_contact"])
@@ -382,7 +423,7 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
         "legs_reached": sum(l["reached_step"] is not None for l in legs), "n_legs": len(legs), "legs": legs,
         "start": frames["state"][0][:3].tolist(), "start_yaw": yaw0, "final_position": final.tolist(),
         "hindsight_goal": final.tolist(),
-        "cruise_speed": speed, "noise_std": cfg.noise_std, "random_steps": n_random,
+        "cruise_speed": speed, "clearance": planner_cfg.clearance, "noise_std": cfg.noise_std, "random_steps": n_random,
         "random_segments": n_segments, "explore_avoidance": explore_safe,
         "random_fraction": n_random / max(T, 1), "min_clearance_m": float(np.min(frames["clearance"])),
         "seconds": elapsed, "steps_per_second": T / max(elapsed, 1e-9),
@@ -405,7 +446,7 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
         "expert_action": acts["expert_action"].reshape(T, 4).astype(np.float32),
         "policy": acts["policy"].astype(np.uint8), "collision": acts["collision"].astype(bool),
         "genesis_contact": acts["genesis_contact"].astype(bool), "rpm": acts["rpm"].reshape(T, -1).astype(np.float32),
-        "path_xyz": path_xyz, "path_leg": path_leg, "meta": meta,
+        "path_xyz": path_xyz, "path_leg": path_leg, "meta": meta, **(goal_views or {}),
     }
 
 
@@ -421,26 +462,29 @@ def save_episode(ep: dict, path: str) -> str:
 def load_episode(path: str, frames: bool = True) -> dict:
     """frames=False skips rgb and depth (fast, for statistics)."""
     with np.load(path, allow_pickle=False) as f:
-        ep = {k: f[k] for k in f.files if k != "meta" and (frames or k not in ("rgb", "depth"))}
+        ep = {k: f[k] for k in f.files if k != "meta" and (frames or k not in ("rgb", "depth", "goal_views_rgb", "goal_views_depth"))}
         ep["meta"] = json.loads(str(f["meta"]))
     return ep
 
 
 EPISODE_LABELS = ("mode", "outcome", "steps", "any_collision", "first_collision_step", "goal_visible_start",
                   "goal_hidden_start", "goal_straight_start", "goal_los_start", "goal_in_fov_start", "leg0_reached", "leg0_reached_step", "legs_reached",
-                  "n_legs", "start", "start_yaw", "final_position", "cruise_speed", "noise_std",
+                  "n_legs", "start", "start_yaw", "final_position", "cruise_speed", "clearance", "noise_std",
                   "random_fraction", "random_segments", "explore_avoidance", "min_clearance_m", "legs", "wall_patterns")
 STEP_LABELS = ("goal", "leg", "goal_dist", "goal_geodesic", "goal_los", "goal_in_fov", "goal_visible",
                "goal_bearing", "clearance", "expert_action", "policy", "collision", "genesis_contact")
 
 
-def pack_dataset(raw, out_dir: str, only_success: bool = False, min_steps: int = 2, modes=None) -> dict:
+def pack_dataset(raw, out_dir: str, only_success: bool = False, min_steps: int = 2, modes=None,
+                 mix: Optional[dict] = None) -> dict:
     """Convert raw episodes into the DINO-WM layout:
         states.pth (N, T_max, 13), actions.pth (N, T_max, 4) zero padded, seq_lengths.pth (N,) frames
         obses/episode_XXX.pth uint8 (T+1, S, S, 3) | depths/episode_XXX.pth float16 (T+1, S, S) meters
         labels/episode_XXX.pth dict of per-step labels (see STEP_LABELS) as tensors
         episodes.json per-episode labels | dataset_info.json counts and settings
-    `raw` is a glob pattern or a list of files. `modes` keeps only those episode modes."""
+    `raw` is a glob pattern or a list of files. `modes` keeps only those episode modes. `mix` keeps at most
+    that many episodes per mode, e.g. {"planned": 400, "detour": 400, "explore": 200}: the first ones in
+    file order (episode index order, itself random), so the same mix always gives the same episodes."""
     import torch
 
     files = sorted(glob.glob(raw)) if isinstance(raw, str) else sorted(raw)
@@ -449,14 +493,18 @@ def pack_dataset(raw, out_dir: str, only_success: bool = False, min_steps: int =
     for sub in ("obses", "depths", "labels"):
         os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
     states, actions, lengths, metas, skipped = [], [], [], [], 0
+    taken = {}
     first_meta = None
     for f in files:
-        ep = load_episode(f)
-        m0 = ep["meta"]
-        if (only_success and m0["outcome"] != "success") or len(ep["action"]) < min_steps \
-                or (modes is not None and m0.get("mode") not in modes):
+        small = load_episode(f, frames=False)          # labels first: skip without reading the images
+        m0 = small["meta"]
+        if (only_success and m0["outcome"] != "success") or len(small["action"]) < min_steps \
+                or (modes is not None and m0.get("mode") not in modes) \
+                or (mix is not None and taken.get(m0.get("mode"), 0) >= mix.get(m0.get("mode"), 0)):
             skipped += 1
             continue
+        taken[m0.get("mode")] = taken.get(m0.get("mode"), 0) + 1
+        ep = load_episode(f)
         first_meta = first_meta or m0
         i = len(lengths)
         act = np.concatenate([ep["action"], np.zeros((1, 4), np.float32)])   # pad: one action per frame

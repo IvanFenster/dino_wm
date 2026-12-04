@@ -71,7 +71,11 @@ class DroneFPVEnv:
         keep_frames: bool = False,
         backend: str = "auto",
         cache_dir: Optional[str] = None,     # where the wall-pattern mesh is written
+        camera_mode: str = "level",  # "level": gimbal-like, follows position and heading, ignores roll/pitch
+                                     # "body": fixed to the frame, tilts with the drone (shaky video)
     ):
+        assert camera_mode in ("level", "body"), camera_mode
+        self.camera_mode = camera_mode
         init_genesis(backend=backend)
         self.fov = fov
         self.room = room if isinstance(room, Room) else Room(room or RoomConfig())
@@ -114,7 +118,8 @@ class DroneFPVEnv:
         offset[:3, :3] = _CAM_ROTATION
         offset[:3, 3] = (0.12, 0.0, 0.03)   # just ahead of the body so it is not in view
         self.camera_offset = offset
-        self.camera.attach(self.drone.base_link, offset)
+        if camera_mode == "body":
+            self.camera.attach(self.drone.base_link, offset)
 
         self.controller = SE3Controller(SE3Config(dt=dt), self.race2, device=self.device)
         self.n_rotors = len(self.race2.propellers_spin)
@@ -129,8 +134,10 @@ class DroneFPVEnv:
                 "action_hz": 1.0 / (self.dt * self.substeps), "action_scale": self.action_scale,
                 "yaw_rate_scale": self.yaw_rate_scale, "rpm_tau": self.rpm_tau, "max_depth": self.max_depth,
                 "near": 0.05, "collision_radius": self.collision_radius,
-                "camera_offset_in_body": self.camera_offset.tolist(),
-                "camera_convention": "looks along body +x, image up = body +z; depth as returned by Genesis camera.render(depth=True), meters",
+                "camera_offset_in_body": self.camera_offset.tolist(), "camera_mode": self.camera_mode,
+                "camera_convention": ("level: at the body offset, looks along the heading (yaw only), image up = world +z"
+                                      if self.camera_mode == "level" else "looks along body +x, image up = body +z")
+                                     + "; depth as returned by Genesis camera.render(depth=True), meters",
                 "backend": "gpu" if str(gs.device).startswith("cuda") else "cpu",
                 "genesis_version": getattr(gs, "__version__", None)}
 
@@ -143,8 +150,21 @@ class DroneFPVEnv:
     def _yaw(rotation: torch.Tensor) -> torch.Tensor:
         return torch.atan2(rotation[..., 1, 0], rotation[..., 0, 0])
 
+    def _place_level_camera(self):
+        """Gimbal-like camera: same position as the body-mounted one, but only the heading (yaw) of the
+        drone is used, so the image stays level while the drone tilts to accelerate."""
+        s = self._root_state()[0].cpu().numpy()
+        w, x, y, z = s[3:7]
+        yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+        c, si = math.cos(yaw), math.sin(yaw)
+        off = self.camera_offset[:3, 3]
+        pos = s[:3] + np.array([c * off[0] - si * off[1], si * off[0] + c * off[1], off[2]])
+        self.camera.set_pose(pos=pos, lookat=pos + np.array([c, si, 0.0]), up=(0.0, 0.0, 1.0))
+
     def render(self):
-        if hasattr(self.camera, "move_to_attach"):
+        if self.camera_mode == "level":
+            self._place_level_camera()
+        elif hasattr(self.camera, "move_to_attach"):
             self.camera.move_to_attach()
         rgb, depth, _, _ = self.camera.render(rgb=True, depth=True)
         rgb = np.asarray(rgb.cpu() if torch.is_tensor(rgb) else rgb).astype(np.uint8)

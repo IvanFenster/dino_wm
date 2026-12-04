@@ -3,8 +3,8 @@
 
 A kinematic stand-in for DroneFPVEnv moves the drone exactly as the action asks (the action is a
 velocity command: 2.96 m/s per unit horizontally, 1.78 m/s vertically) and renders blank images.
-It checks mode mix, leg chaining, detours and re-planning, collision cut-off, visibility balance,
-labels and packing. It does not check flight quality: the notebook does that with the real drone.
+It checks all three modes, leg chaining, detours and re-planning, collision cut-off, the varied margin,
+smooth random actions, plan_* tasks with goal views, labels and packing with a mix. It does not check flight quality: the notebook does that with the real drone.
     python scripts/drone/test_episode_logic.py --episodes 40
 New for this fork.
 """
@@ -62,14 +62,31 @@ env = KinematicEnv(Room(RoomConfig.dataset_v1(args.room_seed)))
 cfg = EpisodeConfig()
 tmp = tempfile.mkdtemp()
 modes, outcomes, vis, lens, legs = Counter(), Counter(), Counter(), [], []
-for k in range(args.episodes):
-    mode, want_visible = episode_plan("train", k)
-    ep = run_episode(env, cfg, episode_rng(args.room_seed, "train", k), mode=mode, want_visible=want_visible)
+n3 = args.episodes // 3
+jobs = [("train", k) for k in list(range(n3)) + list(range(1000, 1000 + n3)) + list(range(2000, 2000 + args.episodes - 2 * n3))]
+jobs += [(sp, k) for sp in ("plan_visible", "plan_hidden", "plan_free") for k in range(3)]
+margins = []
+for k, (split, kk) in enumerate(jobs):
+    mode, want_visible = episode_plan(split, kk)
+    run_cfg = EpisodeConfig(goal_views=8) if split.startswith("plan_") else cfg
+    ep = run_episode(env, run_cfg, episode_rng(args.room_seed, split, kk), mode=mode, want_visible=want_visible)
     m = ep["meta"]
     T = m["steps"]
     assert ep["rgb"].shape[0] == T + 1 and ep["action"].shape == (T, 4) and ep["goal"].shape == (T + 1, 3)
     assert np.all(np.isnan(ep["expert_action"][ep["policy"] == 1]))
     assert abs(ep["state"][:, 2] - cfg.altitude).max() < 0.3, "altitude drifted"
+    if split.startswith("plan_"):
+        assert ep["goal_views_rgb"].shape[0] == 8 and ep["goal_views_yaw"].shape == (8,)
+        if want_visible is not None:
+            assert m["goal_visible_start"] == want_visible, (split, m["goal_visible_start"])
+    else:
+        assert "goal_views_rgb" not in ep
+        margins.append(m["clearance"])
+        assert cfg.clearance_range[0] <= m["clearance"] <= cfg.clearance_range[1]
+    rnd = ep["policy"] == 1
+    if rnd.sum() > 2 and mode == "explore":
+        da = np.abs(np.diff(ep["action"][:, [0, 1, 3]], axis=0)).max()
+        assert da <= cfg.random_max_delta + 1e-5, f"random action jumped by {da:.3f}"
     if m["any_collision"]:
         assert T <= m["first_collision_step"] + cfg.post_collision_steps + 1
     modes[m["mode"]] += 1; outcomes[(m["mode"], m["outcome"])] += 1
@@ -79,10 +96,13 @@ for k in range(args.episodes):
         back = load_episode(os.path.join(tmp, "raw", "room000_ep00000.npz"))
         assert back["meta"]["mode"] == m["mode"] and back["goal_geodesic"].shape == (T + 1,)
 
+print(f"margin per flight: {min(margins):.2f}-{max(margins):.2f} m")
 print("modes", dict(modes))
 print("outcomes", dict(outcomes))
 print("goal visible at start (planned/detour; None = explore)", dict(vis))
 print(f"steps: mean {np.mean(lens):.0f}, min {min(lens)}, max {max(lens)} | goals reached per episode: mean {np.mean(legs):.1f}")
-info = pack_dataset(os.path.join(tmp, "raw", "*.npz"), os.path.join(tmp, "packed"))
+mix = {"planned": 3, "detour": 2, "explore": 1}
+info = pack_dataset(os.path.join(tmp, "raw", "*.npz"), os.path.join(tmp, "packed"), mix=mix)
+assert info["modes"] == {k: str(v) and v for k, v in mix.items()}, info["modes"]
 print("packed", info["n_episodes"], "episodes,", info["total_frames"], "frames ->", os.path.join(tmp, "packed"))
 print("OK")
