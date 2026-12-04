@@ -65,7 +65,7 @@ modes, outcomes, vis, lens, legs = Counter(), Counter(), Counter(), [], []
 n3 = args.episodes // 3
 jobs = [("train", k) for k in list(range(n3)) + list(range(1000, 1000 + n3)) + list(range(2000, 2000 + args.episodes - 2 * n3))]
 jobs += [(sp, k) for sp in ("plan_visible", "plan_hidden", "plan_free") for k in range(3)]
-margins = []
+margins, side, acts = [], Counter(), {True: [], False: []}
 for k, (split, kk) in enumerate(jobs):
     mode, want_visible = episode_plan(split, kk)
     run_cfg = EpisodeConfig(goal_views=8) if split.startswith("plan_") else cfg
@@ -83,6 +83,9 @@ for k, (split, kk) in enumerate(jobs):
         assert "goal_views_rgb" not in ep
         margins.append(m["clearance"])
         assert cfg.clearance_range[0] <= m["clearance"] <= cfg.clearance_range[1]
+    if not split.startswith("plan_") and mode != "explore":
+        side[m["sideways"]] += 1
+        acts[m["sideways"]].append(ep["action"][ep["policy"] == 0])
     rnd = ep["policy"] == 1
     if rnd.sum() > 2 and mode == "explore":
         da = np.abs(np.diff(ep["action"][:, [0, 1, 3]], axis=0)).max()
@@ -97,6 +100,11 @@ for k, (split, kk) in enumerate(jobs):
         assert back["meta"]["mode"] == m["mode"] and back["goal_geodesic"].shape == (T + 1,)
 
 print(f"margin per flight: {min(margins):.2f}-{max(margins):.2f} m")
+print("planned/detour flights sideways:", dict(side))
+for k_, a_ in acts.items():
+    if a_:
+        a_ = np.concatenate(a_)
+        print(f"  sideways={k_}: follower steps |left|>0.3: {100 * (np.abs(a_[:, 1]) > 0.3).mean():.1f}%, >0.5: {100 * (np.abs(a_[:, 1]) > 0.5).mean():.1f}%, forward<-0.3: {100 * (a_[:, 0] < -0.3).mean():.1f}%, forward>0.5: {100 * (a_[:, 0] > 0.5).mean():.1f}%")
 print("modes", dict(modes))
 print("outcomes", dict(outcomes))
 print("goal visible at start (planned/detour; None = explore)", dict(vis))

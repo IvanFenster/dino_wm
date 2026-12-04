@@ -3,7 +3,9 @@
 Dataset v1 (December 2026). Every episode lasts up to `max_steps` actions (150 = 15 s at 10 Hz) at a
 fixed altitude, and is one of three kinds (`mode`):
   planned  A* path to a goal, flown by the path follower with small held action noise. When the goal
-           is reached a new goal is drawn and the flight continues (a new "leg").
+           is reached a new goal is drawn and the flight continues (a new "leg"). In `sideways_prob`
+           of planned/detour flights the drone does not face its path: it keeps its heading or turns at a
+           slow constant rate, so the path is flown with left/right and backward actions (label `sideways`).
   detour   Same, but now and then the follower is replaced for 1 to 3 s by smooth random actions;
            afterwards the path is re-planned from wherever the drone ended up (recovery data).
   explore  Smooth random actions only (no goal). Random actions always steer away from obstacles
@@ -83,6 +85,8 @@ class EpisodeConfig:
     clearance_range: Optional[tuple] = (0.35, 0.7)  # free episodes draw their planner margin per episode from
                                           # this range (some flights pass close to pillars, some stay central);
                                           # None = always `clearance`
+    sideways_prob: float = 0.25           # planned/detour flights that do not face their path (sideways/backward flight)
+    sideways_yaw_rate: float = 0.4        # those turn at a constant rate drawn in [-x, x] rad/s (0 = fixed heading)
     goal_views: int = 0                   # >0: render the first goal from this many headings (planning tasks)
     ou_theta: float = 0.15                # smooth random actions: Ornstein-Uhlenbeck pull to the mean
     ou_sigma: float = 0.15                # and step noise
@@ -251,6 +255,10 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
     fcfg = FollowerConfig(**{**fcfg.to_dict(), "cruise_speed": speed, "action_noise_std": cfg.noise_std,
                              "noise_hold": cfg.noise_hold, "noise_dims": (1.0, 1.0, 0.0, 1.0),
                              "altitude_gain": 1.5, "yaw_rate_scale": env.yaw_rate_scale})
+    sideways = bool(mode != "explore" and want_visible is None and start is None and rng.random() < cfg.sideways_prob)
+    if sideways:   # same path, but the drone keeps its heading (or turns slowly): the path is flown with left/back actions
+        fcfg = FollowerConfig(**{**fcfg.to_dict(), "face_motion": False,
+                                 "free_yaw_rate": float(rng.uniform(-cfg.sideways_yaw_rate, cfg.sideways_yaw_rate))})
 
     # ---- leg 0 / start
     legs, paths = [], []
@@ -423,7 +431,7 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
         "legs_reached": sum(l["reached_step"] is not None for l in legs), "n_legs": len(legs), "legs": legs,
         "start": frames["state"][0][:3].tolist(), "start_yaw": yaw0, "final_position": final.tolist(),
         "hindsight_goal": final.tolist(),
-        "cruise_speed": speed, "clearance": planner_cfg.clearance, "noise_std": cfg.noise_std, "random_steps": n_random,
+        "cruise_speed": speed, "sideways": sideways, "clearance": planner_cfg.clearance, "noise_std": cfg.noise_std, "random_steps": n_random,
         "random_segments": n_segments, "explore_avoidance": explore_safe,
         "random_fraction": n_random / max(T, 1), "min_clearance_m": float(np.min(frames["clearance"])),
         "seconds": elapsed, "steps_per_second": T / max(elapsed, 1e-9),
@@ -469,7 +477,7 @@ def load_episode(path: str, frames: bool = True) -> dict:
 
 EPISODE_LABELS = ("mode", "outcome", "steps", "any_collision", "first_collision_step", "goal_visible_start",
                   "goal_hidden_start", "goal_straight_start", "goal_los_start", "goal_in_fov_start", "leg0_reached", "leg0_reached_step", "legs_reached",
-                  "n_legs", "start", "start_yaw", "final_position", "cruise_speed", "clearance", "noise_std",
+                  "n_legs", "start", "start_yaw", "final_position", "cruise_speed", "sideways", "clearance", "noise_std",
                   "random_fraction", "random_segments", "explore_avoidance", "min_clearance_m", "legs", "wall_patterns")
 STEP_LABELS = ("goal", "leg", "goal_dist", "goal_geodesic", "goal_los", "goal_in_fov", "goal_visible",
                "goal_bearing", "clearance", "expert_action", "policy", "collision", "genesis_contact")

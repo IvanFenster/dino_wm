@@ -42,6 +42,7 @@ class FollowerConfig:
     yaw_rate_scale: float = 1.0      # must match DroneFPVEnv.yaw_rate_scale (rad/s per unit)
     yaw_gain: float = 2.0            # yaw_rate = gain * heading error
     face_motion: bool = True
+    free_yaw_rate: float = 0.0       # face_motion=False: turn at this constant rate (rad/s) instead of facing the path
     turn_slowdown: bool = True       # scale speed by cos(heading error), floor 0.15
     action_noise_std: float = 0.0    # Gaussian noise added to each action dimension
     noise_hold: int = 5              # hold each noise sample this many steps
@@ -93,7 +94,7 @@ class PathFollower:
         left = (-s_ * v[0] + c * v[1]) / cfg.speed_per_action_xy
         vz = v[2] + cfg.altitude_gain * (self.path[self.idx, 2] - pos[2])
         up = vz / cfg.speed_per_action_z
-        yaw_rate = cfg.yaw_gain * heading_err / cfg.yaw_rate_scale
+        yaw_rate = cfg.yaw_gain * heading_err / cfg.yaw_rate_scale if cfg.face_motion else cfg.free_yaw_rate / cfg.yaw_rate_scale
         action = np.array([forward, left, up, yaw_rate])
         self.last_clean = np.clip(action, -1.0, 1.0).astype(np.float32)   # the action without noise
 
