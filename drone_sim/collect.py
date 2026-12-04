@@ -8,8 +8,10 @@ fixed altitude, and is one of three kinds (`mode`):
            slow constant rate, so the path is flown with left/right and backward actions (label `sideways`).
   detour   Same, but now and then the follower is replaced for 1 to 3 s by smooth random actions;
            afterwards the path is re-planned from wherever the drone ended up (recovery data).
-  explore  Smooth random actions only (no goal). Random actions always steer away from obstacles
-           closer than `avoid_lookahead`, and change by at most `random_max_delta` per step.
+  explore  Smooth random actions only (no goal), changing by at most `random_max_delta` per step.
+           Random actions steer away when the point `avoid_lookahead` s ahead is closer than
+           `avoid_clearance` (detour, 0.5 m) or `explore_avoid_clearance` (explore, 0.35 m, so explore also
+           enters tight gaps). Explore starts anywhere at least `explore_start_clearance` (0.4 m) from obstacles.
 A collision does not end the episode at once: `post_collision_steps` more steps are recorded
 (0.5 s by default), then it stops, before the drone tumbles.
 
@@ -79,7 +81,8 @@ class EpisodeConfig:
     random_max_delta: Optional[float] = 0.1  # random actions (forward, left, yaw rate) change at most this much per
                                           # step, also after avoidance (smooth flight); None = no limit
     avoid_lookahead: float = 1.0          # s: avoidance looks this far ahead along the commanded velocity
-    avoid_clearance: float = 0.5          # m: steer away when the look-ahead point is closer than this
+    avoid_clearance: float = 0.5          # m: steer away when the look-ahead point is closer than this (detour segments)
+    explore_avoid_clearance: float = 0.35  # m: same for explore episodes, lower so explore also enters tight gaps
     clearance: float = 0.5                # planner distance from obstacles for balanced planning tasks
                                           # (plan_visible / plan_hidden) and for the visibility labels, m
     clearance_range: Optional[tuple] = (0.35, 0.7)  # free episodes draw their planner margin per episode from
@@ -93,7 +96,7 @@ class EpisodeConfig:
     ou_mean: tuple = (0.3, 0.0, 0.0)      # forward, left, yaw rate (a forward drift, ~0.9 m/s, explores more)
     ou_low: tuple = (-0.3, -0.4, -1.0)
     ou_high: tuple = (0.6, 0.4, 1.0)
-    explore_start_clearance: float = 0.6  # random-start distance from obstacles, m
+    explore_start_clearance: float = 0.4  # random-start distance from obstacles, m (tight places get explore starts too)
     fov_deg: float = 90.0                 # camera field of view used for the visibility labels
 
     def to_dict(self) -> dict:
@@ -114,7 +117,8 @@ class SmoothRandom:
         return self.x.copy()
 
 
-def avoid(room, state, a: np.ndarray, cfg: EpisodeConfig, gain_xy: float = 2.96) -> np.ndarray:
+def avoid(room, state, a: np.ndarray, cfg: EpisodeConfig, gain_xy: float = 2.96,
+          clearance: Optional[float] = None) -> np.ndarray:
     """Obstacle avoidance for random actions (uses the true room geometry, which is fine for data
     collection): if the point the drone heads to in `avoid_lookahead` s is too close to something,
     slow down and turn toward the freer side. Collisions can still happen, just less often."""
@@ -122,7 +126,7 @@ def avoid(room, state, a: np.ndarray, cfg: EpisodeConfig, gain_xy: float = 2.96)
     c, s_ = math.cos(yaw), math.sin(yaw)
     v = np.array([c * a[0] - s_ * a[1], s_ * a[0] + c * a[1], 0.0]) * gain_xy
     ahead = pos + v * cfg.avoid_lookahead
-    if room.point_clearance(ahead) >= cfg.avoid_clearance and room.inside(ahead):
+    if room.point_clearance(ahead) >= (cfg.avoid_clearance if clearance is None else clearance) and room.inside(ahead):
         return a
     probe = lambda ang: room.point_clearance(pos + 1.0 * np.array([math.cos(yaw + ang), math.sin(yaw + ang), 0.0]))
     turn = 1.0 if probe(0.8) > probe(-0.8) else -1.0
@@ -349,7 +353,7 @@ def run_episode(env, cfg: EpisodeConfig, rng: np.random.Generator, mode: Optiona
             r = ou()
             a = np.array([r[0], r[1], altitude_hold(s, z), r[2]], np.float32)
             if safe:
-                a = avoid(room, s, a, cfg)              # changes only the executed action, not the random process
+                a = avoid(room, s, a, cfg, clearance=cfg.explore_avoid_clearance if mode == "explore" else None)
             if cfg.random_max_delta is not None and prev_a is not None:
                 d = cfg.random_max_delta                # smooth: bounded change per step (forward, left, yaw rate)
                 for i in (0, 1, 3):
