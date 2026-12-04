@@ -100,6 +100,7 @@ Dataset v1 (`$WM/data/drone_v1/`), simple version: one room layout (room 0: 12 x
 ```bash
 bash setup/drone_setup.sh                                  # once, inside a short GPU job (needs transport-world access)
 python scripts/drone/test_episode_logic.py                 # no GPU: episode logic, labels, packing
+python scripts/drone/summary.py --out $WM/data/drone_v1    # one row per finished task
 sbatch --array=0 slurm/drone_collect_v1.sbatch              # one train shard, to check timing
 sbatch --array=1-46 slurm/drone_collect_v1.sbatch           # the rest (46 = pose grid)
 sbatch --dependency=afterok:<job> slurm/drone_pack_v1.sbatch

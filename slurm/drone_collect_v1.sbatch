@@ -12,6 +12,8 @@
 # Output: $WM/data/drone_v1/{raw/<split>/, posegrid/, logs/}. Rerunning skips finished episodes, so resubmit a
 # task that ran out of time. Then pack once every task is done (train with the chosen mode mix):
 #   sbatch --dependency=afterok:<array job id> slurm/drone_pack_v1.sbatch
+# Check all tasks at once (one row per task, flags incomplete tasks and mixed code versions):
+#   python scripts/drone/summary.py --out $WM/data/drone_v1
 # GTX 2080 Ti, 2 CPUs: 7.34 SU per hour per task. Only the time actually used is charged.
 #SBATCH --job-name=drone_v1
 #SBATCH --account=fc_auto

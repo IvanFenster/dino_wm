@@ -137,3 +137,33 @@ for k in range(args.first, args.first + args.episodes):
           f"visible {str(m['goal_visible_start']):5s} goals {m['legs_reached']} | {m['steps_per_second']:.1f} steps/s, "
           f"{row['bytes'] / 1e6:.1f} MB", flush=True)
 print(f"done: {done} new episodes in {raw_dir}")
+
+# One-line summary of this task's whole episode range (including episodes from earlier runs), for
+# `python scripts/drone/summary.py --out $OUT`: one table row per task instead of reading every log.
+metas = []
+for k in range(args.first, args.first + args.episodes):
+    path = os.path.join(raw_dir, f"room{args.room_seed:03d}_ep{k:05d}.npz")
+    if os.path.exists(path):
+        with np.load(path) as f:
+            metas.append(json.loads(str(f["meta"])))
+if metas:
+    from collections import Counter
+    steps = [m["steps"] for m in metas]
+    summary = {
+        "split": args.split, "room": args.room_seed, "first": args.first, "expected": args.episodes,
+        "episodes": len(metas), "modes": dict(Counter(m["mode"] for m in metas)),
+        "outcomes": dict(Counter(m["outcome"] for m in metas)),
+        "collision_rate": float(np.mean([m["any_collision"] for m in metas])),
+        "mean_steps": float(np.mean(steps)), "total_steps": int(sum(steps)),
+        "sideways": int(sum(bool(m.get("sideways")) for m in metas)),
+        "mean_seconds_per_step": float(np.mean([m["seconds"] / max(m["steps"], 1) for m in metas])),
+        "task_wall_seconds": time.time() - t_build, "build_seconds": run_info["build_seconds"],
+        "raw_gb": sum(os.path.getsize(os.path.join(raw_dir, f"room{args.room_seed:03d}_ep{k:05d}.npz"))
+                      for k in range(args.first, args.first + args.episodes)
+                      if os.path.exists(os.path.join(raw_dir, f"room{args.room_seed:03d}_ep{k:05d}.npz"))) / 1e9,
+        "git_commit": run_info["git_commit"], "slurm_job": job, "array_task": task,
+    }
+    os.makedirs(os.path.join(args.out, "summary"), exist_ok=True)
+    with open(os.path.join(args.out, "summary", f"{args.split}_room{args.room_seed:03d}_from{args.first:05d}.json"), "w") as f:
+        json.dump(summary, f, indent=1)
+    print("SUMMARY", json.dumps(summary), flush=True)
