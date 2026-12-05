@@ -9,7 +9,7 @@ fixed altitude, and is one of three kinds (`mode`):
   detour   Same, but now and then the follower is replaced for 1 to 3 s by smooth random actions;
            afterwards the path is re-planned from wherever the drone ended up (recovery data).
   explore  Smooth random actions only (no goal), changing by at most `random_max_delta` per step.
-           Random actions steer away when the point `avoid_lookahead` s ahead is closer than
+           Random actions steer away when any point on the next `avoid_lookahead` s of the line is closer than
            `avoid_clearance` (detour, 0.5 m) or `explore_avoid_clearance` (explore, 0.35 m, so explore also
            enters tight gaps). Explore starts anywhere at least `explore_start_clearance` (0.4 m) from obstacles.
 A collision does not end the episode at once: `post_collision_steps` more steps are recorded
@@ -120,13 +120,16 @@ class SmoothRandom:
 def avoid(room, state, a: np.ndarray, cfg: EpisodeConfig, gain_xy: float = 2.96,
           clearance: Optional[float] = None) -> np.ndarray:
     """Obstacle avoidance for random actions (uses the true room geometry, which is fine for data
-    collection): if the point the drone heads to in `avoid_lookahead` s is too close to something,
+    collection): if any point along the line the drone heads along for `avoid_lookahead` s is too close to something,
     slow down and turn toward the freer side. Collisions can still happen, just less often."""
     pos, yaw = np.asarray(state[:3], float), yaw_from_quat_wxyz(state[3:7])
     c, s_ = math.cos(yaw), math.sin(yaw)
     v = np.array([c * a[0] - s_ * a[1], s_ * a[0] + c * a[1], 0.0]) * gain_xy
-    ahead = pos + v * cfg.avoid_lookahead
-    if room.point_clearance(ahead) >= (cfg.avoid_clearance if clearance is None else clearance) and room.inside(ahead):
+    thr = cfg.avoid_clearance if clearance is None else clearance
+    # check several points along the way, not only the end point: a point 1 s ahead can lie behind a
+    # thin pillar, which let the drone fly straight into it
+    ahead = [pos + v * cfg.avoid_lookahead * f for f in (0.25, 0.5, 0.75, 1.0)]
+    if all(room.point_clearance(p) >= thr and room.inside(p) for p in ahead):
         return a
     probe = lambda ang: room.point_clearance(pos + 1.0 * np.array([math.cos(yaw + ang), math.sin(yaw + ang), 0.0]))
     turn = 1.0 if probe(0.8) > probe(-0.8) else -1.0
