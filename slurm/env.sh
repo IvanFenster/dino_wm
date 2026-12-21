@@ -32,6 +32,8 @@ export ARPL_AMP=${ARPL_AMP:-1}
 export ARPL_SDPA=${ARPL_SDPA:-1}
 
 mkdir -p "$WM"/{data,outputs,plan_outputs,logs,cache,src} "$TORCH_HOME" "$HF_HOME" "$WANDB_DIR"
+# DeFM depth encoder code (models/defm.py, scripts/depth_pilot.py); cloned by setup/savio_setup.sh
+if [ -d "$WM/src/defm" ]; then export PYTHONPATH=$WM/src/defm:${PYTHONPATH:-}; fi
 
 # Conda. Check the module name with `module avail anaconda` if this fails.
 if ! command -v conda >/dev/null 2>&1; then

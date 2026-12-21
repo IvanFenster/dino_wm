@@ -1,0 +1,9 @@
+# [ARPL-WM] DINOv2 on RGB + DeFM on depth, per-patch concat, 768-D tokens (models/defm.py).
+# Needs env.dataset.return_depth=true and DeFM on PYTHONPATH. Train with has_decoder=False (the VQ-VAE decoder
+# is built for 384-D tokens).
+_target_: models.defm.DinoDeFMEncoder
+dino_name: "dinov2_vits14"
+defm_name: "defm_vit_s14"
+defm_weights: null
+image_size: ${img_size}
+depth_scale: 1.0         # set to std(DINOv2) / std(DeFM) from scripts/drone/feature_stats.py

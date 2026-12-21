@@ -13,7 +13,7 @@
 #SBATCH --output=slurm/logs/%x_%j.out
 set -eo pipefail
 source "${SLURM_SUBMIT_DIR:-$(dirname "$0")/..}/slurm/env.sh"
-export PYTHONPATH=$WM/src/defm:${PYTHONPATH:-}
+# PYTHONPATH for DeFM is set in slurm/env.sh
 OUT=$WM/outputs/depth_pilot_${SLURM_JOB_ID:-local}
 cd "$ARPL_REPO"
 arpl_record_run "$OUT/run_info" depth_pilot "$@"

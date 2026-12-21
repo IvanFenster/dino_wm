@@ -122,11 +122,14 @@ class VWorldModel(nn.Module):
         input : obs (dict): "visual", "proprio" (b, t, 3, img_size, img_size)
         output:   z (dict): "visual", "proprio" (b, t, num_patches, encoder_emb_dim)
         """
-        visual = obs['visual']
-        b = visual.shape[0]
-        visual = rearrange(visual, "b t ... -> (b t) ...")
-        visual = self.encoder_transform(visual)
-        visual_embs = self.encoder.forward(visual)
+        b = obs['visual'].shape[0]
+        # [ARPL-WM patch] encoders may read more than RGB (models/defm.py: input_keys = ("depth",) or
+        # ("visual", "depth")). Default ("visual",) is the upstream path, unchanged.
+        inputs = []
+        for key in getattr(self.encoder, "input_keys", ("visual",)):
+            x = rearrange(obs[key], "b t ... -> (b t) ...")
+            inputs.append(self.encoder_transform(x) if key == "visual" else x)
+        visual_embs = self.encoder.forward(*inputs)
         visual_embs = rearrange(visual_embs, "(b t) p d -> b t p d", b=b)
 
         proprio = obs['proprio']

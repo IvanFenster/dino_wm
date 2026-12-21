@@ -1,0 +1,6 @@
+# [ARPL-WM] DeFM on depth (models/defm.py). Needs env.dataset.return_depth=true and DeFM on PYTHONPATH.
+_target_: models.defm.DeFMEncoder
+name: "defm_vit_s14"
+weights: null            # null = download from Hugging Face into $HF_HOME; or a local defm_vit_s14.pth
+image_size: ${img_size}
+feature_scale: 1.0
