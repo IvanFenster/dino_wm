@@ -19,6 +19,9 @@ PROPRIO_SLICES = {
     "no_position": list(range(3, 13)),       # attitude + velocities only, like an IMU + odometry
     "velocity": list(range(7, 13)),
 }
+# Action: forward(0) left(1) up(2) yaw_rate(3). Dataset v1 flies at a fixed 1.5 m, so "up" only carries the
+# follower's small altitude-hold corrections; action_dims=[0, 1, 3] drops it (conf/env/drone_nav.yaml).
+ACTION_NAMES = ("forward", "left", "up", "yaw_rate")
 
 
 class DroneDataset(TrajDataset):
@@ -34,6 +37,7 @@ class DroneDataset(TrajDataset):
         return_depth: bool = False,
         depth_size: Optional[int] = None,     # resize depth to this (set to img_size); None keeps it
         proprio_mode: str = "full",
+        action_dims: Optional[Sequence[int]] = None,   # None keeps all 4; [0, 1, 3] drops "up"
     ):
         self.data_path = Path(data_path)
         self.transform = transform
@@ -42,6 +46,8 @@ class DroneDataset(TrajDataset):
         self.normalize_action = normalize_action
         self.states = torch.load(self.data_path / "states.pth").float()
         self.actions = torch.load(self.data_path / "actions.pth").float() / action_scale
+        self.action_dims = list(action_dims) if action_dims is not None else list(range(self.actions.shape[-1]))
+        self.actions = self.actions[..., self.action_dims].clone()
         self.seq_lengths = torch.load(self.data_path / "seq_lengths.pth")
         meta_file = self.data_path / "episodes.json"
         self.episodes = json.load(open(meta_file)) if meta_file.exists() else None
@@ -49,7 +55,8 @@ class DroneDataset(TrajDataset):
         n = n_rollout or len(self.states)
         self.states, self.actions, self.seq_lengths = self.states[:n], self.actions[:n], self.seq_lengths[:n]
         self.proprios = self.states[..., PROPRIO_SLICES[proprio_mode]].clone()
-        print(f"Loaded {n} drone rollouts (proprio_mode={proprio_mode}, depth={return_depth})")
+        print(f"Loaded {n} drone rollouts (proprio_mode={proprio_mode}, depth={return_depth}, "
+              f"actions={[ACTION_NAMES[i] for i in self.action_dims]})")
 
         self.action_dim = self.actions.shape[-1]
         self.state_dim = self.states.shape[-1]
@@ -118,13 +125,15 @@ def load_drone_slice_train_val(
     return_depth=False,
     depth_size=None,
     proprio_mode="full",
+    action_dims=None,
     val_rooms: Optional[Sequence[int]] = None,
 ):
     """val_rooms: room seeds kept out of training (tests generalization to unseen layouts).
     None: random split by episode, as in the other DINO-WM loaders."""
     dset = DroneDataset(data_path=data_path, n_rollout=n_rollout, transform=transform,
                         normalize_action=normalize_action, return_depth=return_depth,
-                        depth_size=depth_size, proprio_mode=proprio_mode)
+                        depth_size=depth_size, proprio_mode=proprio_mode,
+                        action_dims=action_dims)
     if val_rooms:
         rooms = [ep["room_seed"] if "room_seed" in ep else ep["room"]["seed"] for ep in dset.episodes[: len(dset)]]
         val_idx = [i for i, r in enumerate(rooms) if r in set(val_rooms)]
