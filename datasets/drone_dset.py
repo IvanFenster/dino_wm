@@ -18,6 +18,7 @@ PROPRIO_SLICES = {
     "full": list(range(13)),                 # same choice as PointMaze (proprio = full state)
     "no_position": list(range(3, 13)),       # attitude + velocities only, like an IMU + odometry
     "velocity": list(range(7, 13)),
+    "none": [],                              # images only: one constant zero, as in the Rope/Granular loader
 }
 # Action: forward(0) left(1) up(2) yaw_rate(3). Dataset v1 flies at a fixed 1.5 m, so "up" only carries the
 # follower's small altitude-hold corrections; action_dims=[0, 1, 3] drops it (conf/env/drone_nav.yaml).
@@ -55,6 +56,8 @@ class DroneDataset(TrajDataset):
         n = n_rollout or len(self.states)
         self.states, self.actions, self.seq_lengths = self.states[:n], self.actions[:n], self.seq_lengths[:n]
         self.proprios = self.states[..., PROPRIO_SLICES[proprio_mode]].clone()
+        if proprio_mode == "none":
+            self.proprios = torch.zeros(*self.states.shape[:-1], 1)
         print(f"Loaded {n} drone rollouts (proprio_mode={proprio_mode}, depth={return_depth}, "
               f"actions={[ACTION_NAMES[i] for i in self.action_dims]})")
 
