@@ -1,4 +1,4 @@
-# [ARPL-WM] Session logger. Runs in the background next to training and saves every minute:
+# [ARPL-WM] Session logger. Runs in the background next to training and saves every minute (or every ARPL_LOG_EVERY seconds):
 #   logs/<run>/sessions.csv              one row per session: start, GPU, settings, epoch it resumed from
 #   logs/<run>/epoch_timing.csv          one row per finished epoch: train/val minutes, speed, save time
 #   logs/<run>/gpu_<session>.csv         GPU use, memory, temperature, power every minute
@@ -120,4 +120,4 @@ while True:
     log_once()
     if watch is not None and not alive(watch):  # training ended: final pass already written above
         break
-    time.sleep(60)
+    time.sleep(float(os.environ.get("ARPL_LOG_EVERY", 60)))

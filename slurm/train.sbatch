@@ -28,7 +28,7 @@ REMAINING=$((TARGET - DONE))
 echo "[ARPL-WM] $RUN: last saved epoch $DONE, training $REMAINING more to reach $TARGET"
 [ "$REMAINING" -gt 0 ] || exit 0
 
-export ARPL_RUN=$RUN ARPL_BATCH=$BATCH ARPL_EPOCHS=$REMAINING ARPL_SESSION=${SLURM_JOB_ID:-$(date -u +%Y%m%d_%H%M)}
+export ARPL_RUN=$RUN ARPL_BATCH=$BATCH ARPL_EPOCHS=$REMAINING ARPL_SESSION=${ARPL_SESSION:-${SLURM_JOB_ID:-$(date -u +%Y%m%d_%H%M)}}
 CMD=(python train.py training.batch_size=$BATCH env.num_workers=$WORKERS training.epochs=$REMAINING
      training.save_every_x_epoch=1 ckpt_base_path=$WM hydra.run.dir=$RUN_DIR "$@")
 cd "$ARPL_REPO"
