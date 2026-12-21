@@ -187,14 +187,19 @@ if P:
         d = [m["legs"][0]["path_length_m"] for m in M]
         straight = [m["legs"][0]["straight_m"] for m in M]
         reach = [m["leg0_reached_step"] for m in M if m["leg0_reached_step"] is not None]
-        rows.append([split, n, pct(sum(m["leg0_reached"] for m in M), n), pct(sum(m["any_collision"] for m in M), n),
+        clean = sum(m["leg0_reached"] and (m["first_collision_step"] is None
+                                           or m["leg0_reached_step"] <= m["first_collision_step"]) for m in M)
+        rows.append([split, n, pct(clean, n), pct(sum(m["leg0_reached"] for m in M), n),
+                     pct(sum(m["any_collision"] for m in M), n),
                      pct(sum(bool(m["goal_visible_start"]) for m in M), n), f"{np.mean(straight):.1f}",
                      f"{np.mean(d):.1f}",
                      f"{np.mean(reach) / 10:.1f} s" if reach else "-"])
-    md.append(table(["split", "pairs", "expert reached goal", "expert collided", "goal visible at start",
+    md.append(table(["split", "pairs", "reached goal before any collision", "reached goal (any time)", "collided (any time)", "goal visible at start",
                      "straight dist (m)", "planned path (m)", "expert time to goal"], rows))
-    md.append("\nThe expert (A* + follower) success rate is the ceiling for a planner on these pairs. Each pair also "
-              "stores the goal image seen from 8 headings (goal_views.png).\n")
+    md.append("\nThe expert is A* + the path follower with action noise, flying from the start for 15 s. After reaching "
+              "the first goal it flies on to new goals, so a collision can come after the goal was reached. This is a "
+              "reference for how hard the pairs are, not an upper bound: a planner without noise can do better. Each "
+              "pair also stores the goal image seen from 8 headings (goal_views.png).\n")
 
 # ---------------------------------------------------------------- distributions and actions
 TR = eps.get("train") or next(iter(eps.values()))
