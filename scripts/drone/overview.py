@@ -187,14 +187,19 @@ if P:
         d = [m["legs"][0]["path_length_m"] for m in M]
         straight = [m["legs"][0]["straight_m"] for m in M]
         reach = [m["leg0_reached_step"] for m in M if m["leg0_reached_step"] is not None]
-        rows.append([split, n, pct(sum(m["leg0_reached"] for m in M), n), pct(sum(m["any_collision"] for m in M), n),
+        clean = sum(m["leg0_reached"] and (m["first_collision_step"] is None
+                                           or m["leg0_reached_step"] <= m["first_collision_step"]) for m in M)
+        rows.append([split, n, pct(clean, n), pct(sum(m["leg0_reached"] for m in M), n),
+                     pct(sum(m["any_collision"] for m in M), n),
                      pct(sum(bool(m["goal_visible_start"]) for m in M), n), f"{np.mean(straight):.1f}",
                      f"{np.mean(d):.1f}",
                      f"{np.mean(reach) / 10:.1f} s" if reach else "-"])
-    md.append(table(["split", "pairs", "expert reached goal", "expert collided", "goal visible at start",
+    md.append(table(["split", "pairs", "reached goal before any collision", "reached goal (any time)", "collided (any time)", "goal visible at start",
                      "straight dist (m)", "planned path (m)", "expert time to goal"], rows))
-    md.append("\nThe expert (A* + follower) success rate is the ceiling for a planner on these pairs. Each pair also "
-              "stores the goal image seen from 8 headings (goal_views.png).\n")
+    md.append("\nThe expert is A* + the path follower with action noise, flying from the start for 15 s. After reaching "
+              "the first goal it flies on to new goals, so a collision can come after the goal was reached. This is a "
+              "reference for how hard the pairs are, not an upper bound: a planner without noise can do better. Each "
+              "pair also stores the goal image seen from 8 headings (goal_views.png).\n")
 
 # ---------------------------------------------------------------- distributions and actions
 TR = eps.get("train") or next(iter(eps.values()))
@@ -287,15 +292,20 @@ def filmstrip(ax_rgb, ax_d, ep, n=6, max_depth=20.0):
 
 
 def save_video(ep, path):
-    import imageio
+    """MP4 through imageio's ffmpeg plugin (pip install imageio-ffmpeg); GIF at 10 fps when that is missing."""
     frames = episode_video_frames(ep)
     try:
-        imageio.mimsave(path, frames, fps=10, macro_block_size=1)
+        import imageio.v2 as iio
+        iio.mimsave(path, frames, format="FFMPEG", fps=10, macro_block_size=1)
         return path
-    except Exception as e:   # no ffmpeg backend: fall back to GIF
+    except Exception as e:
+        from PIL import Image
         gif = os.path.splitext(path)[0] + ".gif"
-        imageio.mimsave(gif, frames, duration=0.1)
-        print("mp4 failed, wrote GIF:", e)
+        ims = [Image.fromarray(f) for f in frames]
+        ims[0].save(gif, save_all=True, append_images=ims[1:], duration=100, loop=0)
+        if not getattr(save_video, "warned", False):
+            print(f"no MP4 writer ({type(e).__name__}), writing GIFs; for MP4: pip install imageio-ffmpeg")
+            save_video.warned = True
         return gif
 
 
