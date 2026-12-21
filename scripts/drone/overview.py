@@ -287,15 +287,20 @@ def filmstrip(ax_rgb, ax_d, ep, n=6, max_depth=20.0):
 
 
 def save_video(ep, path):
-    import imageio
+    """MP4 through imageio's ffmpeg plugin (pip install imageio-ffmpeg); GIF at 10 fps when that is missing."""
     frames = episode_video_frames(ep)
     try:
-        imageio.mimsave(path, frames, fps=10, macro_block_size=1)
+        import imageio.v2 as iio
+        iio.mimsave(path, frames, format="FFMPEG", fps=10, macro_block_size=1)
         return path
-    except Exception as e:   # no ffmpeg backend: fall back to GIF
+    except Exception as e:
+        from PIL import Image
         gif = os.path.splitext(path)[0] + ".gif"
-        imageio.mimsave(gif, frames, duration=0.1)
-        print("mp4 failed, wrote GIF:", e)
+        ims = [Image.fromarray(f) for f in frames]
+        ims[0].save(gif, save_all=True, append_images=ims[1:], duration=100, loop=0)
+        if not getattr(save_video, "warned", False):
+            print(f"no MP4 writer ({type(e).__name__}), writing GIFs; for MP4: pip install imageio-ffmpeg")
+            save_video.warned = True
         return gif
 
 
