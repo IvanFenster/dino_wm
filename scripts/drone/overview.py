@@ -12,6 +12,7 @@ writes everything into <out>/overview/ (or --dest):
   frames_<mode>.png      RGB and depth filmstrips of the same sample episodes
   distributions.png      episode length, cruise speed, flown speed, closest approach, planner margin
   actions.png            action histograms per mode (forward, left, up, yaw rate)
+  gallery_<split>.png    many random single frames (RGB above, depth below) from train and heldout
   goal_views.png         plan_visible / plan_hidden: start view and the goal seen from 8 headings
   newrooms.png           the 10 new rooms with one flight and one view each
   posegrid.png           pose grid: a few places from 8 headings
@@ -45,8 +46,9 @@ from drone_sim.viz import MODE_COLORS, episode_video_frames, plot_episode  # noq
 p = argparse.ArgumentParser()
 p.add_argument("--out", required=True, help="dataset root (has raw/, packed/, posegrid/)")
 p.add_argument("--dest", default=None, help="where to write the overview (default <out>/overview)")
-p.add_argument("--samples", type=int, default=4, help="sample episodes per mode for plots and filmstrips")
-p.add_argument("--videos", type=int, default=2, help="sample videos per mode (train) and per plan split")
+p.add_argument("--samples", type=int, default=6, help="sample episodes per mode for plots and filmstrips")
+p.add_argument("--videos", type=int, default=3, help="sample videos per mode (train) and per plan split")
+p.add_argument("--gallery", type=int, default=48, help="random frames in gallery_<split>.png (RGB and depth)")
 p.add_argument("--seed", type=int, default=0, help="which samples are picked")
 args = p.parse_args()
 
@@ -326,6 +328,37 @@ for mode in MODES:
         name = f"{sample_split}_{mode}_{ep['meta']['outcome']}_{os.path.basename(ep['file'])[:-4]}.mp4"
         videos.append(save_video(ep, os.path.join(dest, "videos", name)))
     print(f"samples for {mode} done ({time.time() - t_start:.0f} s)", flush=True)
+
+# ---------------------------------------------------------------- galleries of random frames
+for split in ("train", "heldout", "newrooms"):
+    E = eps.get(split)
+    if not E or not args.gallery:
+        continue
+    lens = np.array([e["meta"]["steps"] + 1 for e in E])
+    picks = defaultdict(list)                   # file -> frame indices, frames drawn uniformly over the split
+    for g in rng.choice(lens.sum(), min(args.gallery, lens.sum()), replace=False):
+        i = int(np.searchsorted(np.cumsum(lens), g, side="right"))
+        picks[i].append(int(g - (np.cumsum(lens)[i - 1] if i else 0)))
+    tiles = []
+    for i, ts in picks.items():
+        with np.load(E[i]["file"]) as f:
+            rgb, dep = f["rgb"], f["depth"]
+            tiles += [(rgb[t], dep[t].astype(np.float32), E[i]["meta"]["mode"], t) for t in ts]
+    order = rng.permutation(len(tiles))
+    cols = 8
+    rows_ = int(np.ceil(len(tiles) / cols))
+    fig, axes = plt.subplots(2 * rows_, cols, figsize=(2.2 * cols, 4.6 * rows_), squeeze=False)
+    for a in axes.ravel():
+        a.axis("off")
+    for n, j in enumerate(order):
+        rgb, dep, mode, t = tiles[j]
+        r, c = 2 * (n // cols), n % cols
+        axes[r, c].imshow(rgb); axes[r, c].set_title(f"{mode}, t={t / 10:.1f}s", fontsize=7)
+        axes[r + 1, c].imshow(np.clip(dep, 0, 20), cmap="viridis", vmin=0, vmax=20)
+    fig.suptitle(f"{split}: {len(tiles)} random frames (RGB, depth below it, 0-20 m)", fontsize=11)
+    plt.tight_layout(rect=(0, 0, 1, 0.98)); fig.savefig(os.path.join(dest, f"gallery_{split}.png"), dpi=90); plt.close(fig)
+    md.append(f"## Random frames ({split})\n![](gallery_{split}.png)\n")
+    print(f"gallery {split} done ({time.time() - t_start:.0f} s)", flush=True)
 
 # ---------------------------------------------------------------- goal views of planning tasks
 GV = [s for s in ("plan_visible", "plan_hidden") if eps.get(s)]
