@@ -4,6 +4,7 @@
 #   bash slurm/drone_encoders.sh check    # table: which tests passed, GPU memory, estimated time and SU
 #   bash slurm/drone_encoders.sh train    # the real runs in TRAIN (one job each); refuses unless their tests passed
 #   bash slurm/drone_encoders.sh list     # print the training commands without submitting anything
+# Once before all this: setup/drone_train_setup.sh creates the conda env dino_train that these jobs use.
 # Variants: 3 encoders (dino, defm, dinodefm) x 3 proprio modes (nopos = no_position, full, none).
 # Settings: EPOCHS (20), TRAIN="names" (the 5 below), SMOKE_TAG (git commit), FORCE=1 (train without passed tests).
 # Running `train` again resumes unfinished runs and skips those still in the queue.
@@ -12,6 +13,12 @@ set -euo pipefail
 MODE=${1:?usage: bash slurm/drone_encoders.sh smoke|check|train|list}
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export WM=${WM:-/global/scratch/users/$USER/arpl_wm}
+# Exported so the jobs use it, whatever env the submitting shell points to (slurm/env.sh sets dino_wm by default)
+export ARPL_CONDA_ENV=${DRONE_TRAIN_ENV:-${ARPL_SCRATCH:-/global/scratch/users/$USER}/conda/dino_train}
+export PYTHONNOUSERSITE=1
+if [[ "$MODE" =~ ^(smoke|train)$ ]] && [ ! -f "$ARPL_CONDA_ENV/.drone_train_ready" ]; then
+    echo "The training environment $ARPL_CONDA_ENV is not set up. Run setup/drone_train_setup.sh first (see its header)."; exit 1
+fi
 EPOCHS=${EPOCHS:-20}
 TRAIN=${TRAIN:-dino_nopos defm_nopos dinodefm_nopos dino_full defm_full}
 STATS=${STATS:-$WM/outputs/feature_stats.json}
