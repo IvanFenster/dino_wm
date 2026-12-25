@@ -166,7 +166,8 @@ class Trainer:
             ["encoder", "encoder_optimizer"] if self.train_encoder else []
         )
         self._keys_to_save += (
-            ["predictor", "predictor_optimizer"]
+            # [ARPL-WM patch] resume: action_encoder_optimizer is saved too (upstream leaves it out)
+            ["predictor", "predictor_optimizer", "action_encoder_optimizer"]
             if self.train_predictor and self.cfg.has_predictor
             else []
         )
@@ -315,36 +316,39 @@ class Trainer:
             num_proprio_repeat=self.cfg.num_proprio_repeat,
         )
 
+    def _new_optimizer(self, name, optimizer):
+        """[ARPL-WM patch] resume: continue with the optimizer state from the checkpoint. Upstream loads it, then
+        replaces it with a fresh optimizer. The learning rate always comes from the config."""
+        loaded = self.__dict__.get(name)   # set by load_ckpt, None in a new run or if the checkpoint lacks it
+        if loaded is not None:
+            lrs = [g["lr"] for g in optimizer.param_groups]
+            optimizer.load_state_dict(loaded.state_dict())
+            for g, lr in zip(optimizer.param_groups, lrs):
+                g["lr"] = lr
+            log.info(f"[ARPL-WM] restored {name} from the checkpoint")
+        return self.accelerator.prepare(optimizer)
+
     def init_optimizers(self):
-        self.encoder_optimizer = torch.optim.Adam(
+        self.encoder_optimizer = self._new_optimizer("encoder_optimizer", torch.optim.Adam(
             self.encoder.parameters(),
             lr=self.cfg.training.encoder_lr,
-        )
-        self.encoder_optimizer = self.accelerator.prepare(self.encoder_optimizer)
+        ))
         if self.cfg.has_predictor:
-            self.predictor_optimizer = torch.optim.AdamW(
+            self.predictor_optimizer = self._new_optimizer("predictor_optimizer", torch.optim.AdamW(
                 self.predictor.parameters(),
                 lr=self.cfg.training.predictor_lr,
-            )
-            self.predictor_optimizer = self.accelerator.prepare(
-                self.predictor_optimizer
-            )
-
-            self.action_encoder_optimizer = torch.optim.AdamW(
+            ))
+            self.action_encoder_optimizer = self._new_optimizer("action_encoder_optimizer", torch.optim.AdamW(
                 itertools.chain(
                     self.action_encoder.parameters(), self.proprio_encoder.parameters()
                 ),
                 lr=self.cfg.training.action_encoder_lr,
-            )
-            self.action_encoder_optimizer = self.accelerator.prepare(
-                self.action_encoder_optimizer
-            )
+            ))
 
         if self.cfg.has_decoder:
-            self.decoder_optimizer = torch.optim.Adam(
+            self.decoder_optimizer = self._new_optimizer("decoder_optimizer", torch.optim.Adam(
                 self.decoder.parameters(), lr=self.cfg.training.decoder_lr
-            )
-            self.decoder_optimizer = self.accelerator.prepare(self.decoder_optimizer)
+            ))
 
     def monitor_jobs(self, lock):
         """

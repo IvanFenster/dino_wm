@@ -52,6 +52,7 @@ Every job writes a `run_*.txt` (git commit, Slurm job, GPU, versions, exact comm
 | fp16 mixed precision, training step only | `train.py` | `ARPL_AMP=1` | losses identical to 4 decimals; 2.2x faster | new |
 | Fused attention (`scaled_dot_product_attention`) | `models/vit.py` | `ARPL_SDPA=1` | max diff 1.9e-6 fp32, no future-frame leak (`scripts/check_equivalence.py`); 1.7x faster | new |
 | Resume keeps the loaded action / proprio encoders | `train.py` | always | upstream bug: they were re-created randomly on resume. Epoch-3 retrain from epoch 2: val 0.0090 with the bug vs 0.0093 with the fix (train loss 0.0145 vs 0.0123), so the damage was gone within one epoch | new |
+| Resume keeps the optimizer state | `train.py` | always | upstream saves the predictor optimizer but replaces it with a fresh one on resume, and never saves the action / proprio one. Tiny fake data, CPU, dropout off: 2 + 2 epochs resumed gives exactly the losses of 4 straight epochs (without the fix they differ from epoch 3). Uninterrupted runs are unchanged. Checkpoints from before the fix still load; only their action / proprio optimizer starts fresh | new |
 | `epoch_losses.csv` per run | `train.py` | always | logging only | new |
 | Encoders may read more than RGB: `encode_obs` passes `obs[k]` for each `k` in `encoder.input_keys` (default `("visual",)`) | `models/visual_world_model.py` | always | default path gives bit-identical tokens to upstream (CPU test, random weights) | new |
 | DeFM depth encoder and DINOv2 + DeFM per-patch concat (768-D) as encoder options; `scripts/drone/feature_stats.py` for token std (concat scale) and copy-baseline MSE | `models/defm.py`, `conf/encoder/defm.yaml`, `conf/encoder/dino_defm.yaml`, `slurm/env.sh` (DeFM on `PYTHONPATH`) | `encoder=defm` / `encoder=dino_defm` | depth preprocessing equals DeFM's `preprocess_depth_batch` exactly; forward, loss, backward and rollout run on a fake drone batch (CPU, random weights); not run on Savio yet | DeFM (leggedrobotics/defm) + new |
@@ -59,7 +60,7 @@ Every job writes a `run_*.txt` (git commit, Slurm job, GPU, versions, exact comm
 | Conda env `dino_train` for the drone training, all versions pinned, no MuJoCo or d4rl | `setup/drone_train_setup.sh`, `setup/drone_train_requirements.txt` | new files; `slurm/drone_encoders.sh` uses it | `train.py` ran end to end for all three encoders in this exact Python 3.9 env (CPU, random weights); weight downloads and the GPU check not run yet | new |
 | Run logger, validation script, DINOv2 weights from Hugging Face, depth pilot, Slurm jobs | `scripts/`, `slurm/`, `setup/` | new files | see each file's header | new |
 
-Known upstream behavior left unchanged: on resume the optimizer state (and the fp16 loss scale) restarts, and `train.py` runs `training.epochs` more epochs rather than up to that number. `slurm/train.sbatch` handles the second point.
+Known upstream behavior left unchanged: on resume the fp16 loss scale and the dropout random state restart (both harmless), and `train.py` runs `training.epochs` more epochs rather than up to that number. `slurm/train.sbatch` handles the second point.
 
 fp16 plus fused attention together gave about 3x per epoch in the real PointMaze run (about 3 h down to about 1 h on a T4), and about 3.7x on the training step alone.
 
