@@ -5,7 +5,8 @@
 # The combined no_position run must also reach epoch 2 in a second start, which tests resuming.
 # "train" marks the variants the real training uses. Only those decide the exit code and the total cost.
 # loss/copy = val visual loss / copy-baseline MSE. After one tiny epoch it is only informative, not a pass condition.
-# Time estimate = smoke-test speed scaled to the full packed train set. It leaves out startup, so it is a rough guide.
+# Time estimate = smoke-test speed scaled to the full packed train set. It leaves out startup, and 40 flights
+# fit in memory, so it only holds when the full set is read from a fast disk (slurm/stage_data.sh). A rough guide.
 import argparse, csv, glob, json, math, os, sys
 
 p = argparse.ArgumentParser()

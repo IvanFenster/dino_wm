@@ -6,7 +6,7 @@
 #   bash slurm/drone_encoders.sh list     # print the training commands without submitting anything
 # Once before all this: setup/drone_train_setup.sh creates the conda env dino_train that these jobs use.
 # Variants: 3 encoders (dino, defm, dinodefm) x 3 proprio modes (nopos = no_position, full, none).
-# Settings: EPOCHS (20), TRAIN="names" (the 5 below), SMOKE_TAG (git commit), FORCE=1 (train without passed tests).
+# Settings: EPOCHS (20), TRAIN="names" (all 9, most important first), SMOKE_TAG (git commit), FORCE=1 (train without passed tests).
 # Running `train` again resumes unfinished runs and skips those still in the queue.
 # Jobs read the code when they start: don't switch branch or pull while they are still pending.
 set -euo pipefail
@@ -20,7 +20,7 @@ if [[ "$MODE" =~ ^(smoke|train)$ ]] && [ ! -f "$ARPL_CONDA_ENV/.drone_train_read
     echo "The training environment $ARPL_CONDA_ENV is not set up. Run setup/drone_train_setup.sh first (see its header)."; exit 1
 fi
 EPOCHS=${EPOCHS:-20}
-TRAIN=${TRAIN:-dino_nopos defm_nopos dinodefm_nopos dino_full defm_full}
+TRAIN=${TRAIN:-dino_nopos defm_nopos dinodefm_nopos dino_full defm_full dino_none defm_none dinodefm_full dinodefm_none}
 STATS=${STATS:-$WM/outputs/feature_stats.json}
 export SMOKE_TAG=${SMOKE_TAG:-$(git rev-parse --short HEAD)}
 
@@ -65,6 +65,7 @@ train|list)
     if [ "$MODE" = train ] && [ "${FORCE:-0}" != 1 ]; then
         check || { echo "Not launching: fix the failed tests first (FORCE=1 overrides)."; exit 1; }
     fi
+    export ARPL_STAGE_FROM=${ARPL_STAGE_FROM-$WM/data/drone_v1/packed/train}   # copy it to the node's disk; "" turns this off
     QUEUED=$( { squeue -u "$USER" -h -o %j 2>/dev/null || true; } )
     for name in $TRAIN; do
         run=drone_v1_$name

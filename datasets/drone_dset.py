@@ -4,6 +4,7 @@
 #   - proprio can be a subset of the 13-D state (proprio_mode), and validation can hold out rooms.
 # New for this fork.
 import json
+import os
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
@@ -41,6 +42,12 @@ class DroneDataset(TrajDataset):
         action_dims: Optional[Sequence[int]] = None,   # None keeps all 4; [0, 1, 3] drops "up"
     ):
         self.data_path = Path(data_path)
+        # Frames may come from a copy on the node's own disk (slurm/stage_data.sh). data_path stays the original one.
+        self.frames_path = self.data_path
+        staged = os.environ.get("ARPL_STAGE_DIR")
+        if staged and os.path.realpath(data_path) == os.path.realpath(os.environ["ARPL_STAGE_FROM"]):
+            self.frames_path = Path(staged)
+            print(f"Reading frames from the local copy {staged}")
         self.transform = transform
         self.return_depth = return_depth
         self.depth_size = depth_size
@@ -93,13 +100,13 @@ class DroneDataset(TrajDataset):
             return torch.load(path)
 
     def get_frames(self, idx, frames):
-        image = self._load(self.data_path / "obses" / f"episode_{idx:03d}.pth")[frames]
+        image = self._load(self.frames_path / "obses" / f"episode_{idx:03d}.pth")[frames]
         image = rearrange(image.float() / 255.0, "T H W C -> T C H W")
         if self.transform:
             image = self.transform(image)
         obs = {"visual": image, "proprio": self.proprios[idx, frames]}
         if self.return_depth:
-            depth = self._load(self.data_path / "depths" / f"episode_{idx:03d}.pth")[frames].float()
+            depth = self._load(self.frames_path / "depths" / f"episode_{idx:03d}.pth")[frames].float()
             depth = depth.unsqueeze(1)                                   # T 1 H W, meters
             if self.depth_size and depth.shape[-1] != self.depth_size:
                 depth = F.interpolate(depth, size=(self.depth_size, self.depth_size), mode="nearest")

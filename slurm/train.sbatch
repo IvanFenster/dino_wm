@@ -32,6 +32,10 @@ export ARPL_RUN=$RUN ARPL_BATCH=$BATCH ARPL_EPOCHS=$REMAINING ARPL_SESSION=${ARP
 CMD=(python train.py training.batch_size=$BATCH env.num_workers=$WORKERS training.epochs=$REMAINING
      training.save_every_x_epoch=1 ckpt_base_path=$WM hydra.run.dir=$RUN_DIR "$@")
 cd "$ARPL_REPO"
+if [ -n "${ARPL_STAGE_FROM:-}" ]; then
+    source slurm/stage_data.sh
+    arpl_stage || echo "[ARPL-WM] stage: failed, reading from $ARPL_STAGE_FROM (slower)"
+fi
 arpl_record_run "$RUN_DIR/run_info" "${CMD[@]}"
 STDOUT=$WM/logs/$RUN/train_$ARPL_SESSION.log
 mkdir -p "$(dirname "$STDOUT")"
